@@ -2074,8 +2074,13 @@ void test_nghttp3_conn_http_request(void) {
   nghttp3_conn_del(cl);
 }
 
+typedef struct check_http_header_opts {
+  int connect_method;
+} check_http_header_opts;
+
 static void check_http_header(const nghttp3_nv *nva, size_t nvlen, int request,
-                              int want_lib_error) {
+                              int want_lib_error,
+                              check_http_header_opts check_opts) {
   uint8_t rawbuf[4096];
   nghttp3_buf buf;
   nghttp3_frame fr;
@@ -2112,6 +2117,10 @@ static void check_http_header(const nghttp3_nv *nva, size_t nvlen, int request,
     setup_default_client_with_options(&conn, opts);
     nghttp3_conn_create_stream(conn, &stream, 0);
     stream->rx.hstate = NGHTTP3_HTTP_STATE_RESP_INITIAL;
+
+    if (check_opts.connect_method) {
+      stream->rx.http.flags |= NGHTTP3_HTTP_FLAG_METH_CONNECT;
+    }
   }
 
   sconsumed = nghttp3_conn_read_stream2(conn, 0, buf.pos, nghttp3_buf_len(&buf),
@@ -2129,12 +2138,21 @@ static void check_http_header(const nghttp3_nv *nva, size_t nvlen, int request,
 
 static void check_http_resp_header(const nghttp3_nv *nva, size_t nvlen,
                                    int want_lib_error) {
-  check_http_header(nva, nvlen, /* request = */ 0, want_lib_error);
+  check_http_header(nva, nvlen, /* request = */ 0, want_lib_error,
+                    (check_http_header_opts){0});
+}
+
+static void check_http_resp_header_with_options(const nghttp3_nv *nva,
+                                                size_t nvlen,
+                                                int want_lib_error,
+                                                check_http_header_opts opts) {
+  check_http_header(nva, nvlen, /* request = */ 0, want_lib_error, opts);
 }
 
 static void check_http_req_header(const nghttp3_nv *nva, size_t nvlen,
                                   int want_lib_error) {
-  check_http_header(nva, nvlen, /* request = */ 1, want_lib_error);
+  check_http_header(nva, nvlen, /* request = */ 1, want_lib_error,
+                    (check_http_header_opts){0});
 }
 
 void test_nghttp3_conn_http_resp_header(void) {
@@ -2266,6 +2284,11 @@ void test_nghttp3_conn_http_resp_header(void) {
   check_http_resp_header(clnonzero204_resnv,
                          nghttp3_arraylen(clnonzero204_resnv),
                          NGHTTP3_ERR_MALFORMED_HTTP_HEADER);
+  check_http_resp_header_with_options(clnonzero204_resnv,
+                                      nghttp3_arraylen(clnonzero204_resnv), 0,
+                                      (check_http_header_opts){
+                                        .connect_method = 1,
+                                      });
   check_http_resp_header(status101_resnv, nghttp3_arraylen(status101_resnv),
                          NGHTTP3_ERR_MALFORMED_HTTP_HEADER);
   check_http_resp_header(invalidte_resnv, nghttp3_arraylen(invalidte_resnv),
@@ -2739,6 +2762,10 @@ void test_nghttp3_conn_http_content_length(void) {
     MAKE_NV("te", "trailers"),
     MAKE_NV("content-length", "9000000000"),
   };
+  static const nghttp3_nv cl204_resnv[] = {
+    MAKE_NV(":status", "204"),
+    MAKE_NV("content-length", "9000000000"),
+  };
 
   /* client */
   nghttp3_buf_wrap_init(&buf, rawbuf, sizeof(rawbuf));
@@ -2762,6 +2789,26 @@ void test_nghttp3_conn_http_content_length(void) {
   assert_ptrdiff((nghttp3_ssize)nghttp3_buf_len(&buf), ==, sconsumed);
   assert_int64(9000000000LL, ==, stream->rx.http.content_length);
   assert_int32(200, ==, stream->rx.http.status_code);
+
+  fr.headers = (nghttp3_frame_headers){
+    .type = NGHTTP3_FRAME_HEADERS,
+    .nva = (nghttp3_nv *)cl204_resnv,
+    .nvlen = nghttp3_arraylen(cl204_resnv),
+  };
+
+  nghttp3_buf_reset(&buf);
+  nghttp3_write_frame_qpack(&buf, &qenc, 0, &fr);
+
+  nghttp3_conn_create_stream(conn, &stream, 4);
+  stream->rx.hstate = NGHTTP3_HTTP_STATE_RESP_INITIAL;
+  stream->rx.http.flags |= NGHTTP3_HTTP_FLAG_METH_CONNECT;
+
+  sconsumed = nghttp3_conn_read_stream2(conn, 4, buf.pos, nghttp3_buf_len(&buf),
+                                        /* fin = */ 0, 0);
+
+  assert_ptrdiff((nghttp3_ssize)nghttp3_buf_len(&buf), ==, sconsumed);
+  assert_int64(-1, ==, stream->rx.http.content_length);
+  assert_int32(204, ==, stream->rx.http.status_code);
 
   nghttp3_conn_del(conn);
   nghttp3_qpack_encoder_free(&qenc);
