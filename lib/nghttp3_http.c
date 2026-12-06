@@ -112,7 +112,8 @@ static int check_pseudo_header(nghttp3_http_state *http,
 static int expect_response_body(const nghttp3_http_state *http) {
   return (http->flags & NGHTTP3_HTTP_FLAG_METH_HEAD) == 0 &&
          http->status_code / 100 != 1 && http->status_code != 304 &&
-         http->status_code != 204;
+         ((http->flags & NGHTTP3_HTTP_FLAG_METH_CONNECT) ||
+          http->status_code != 204);
 }
 
 /* For "http" or "https" URIs, OPTIONS request may have "*" in :path
@@ -493,7 +494,8 @@ static int http_response_on_header(nghttp3_http_state *http,
     if (trailers) {
       return NGHTTP3_ERR_REMOVE_HTTP_HEADER;
     }
-    if (http->status_code == 204) {
+    if (http->status_code == 204 &&
+        !(http->flags & NGHTTP3_HTTP_FLAG_METH_CONNECT)) {
       /* content-length header field in 204 response is prohibited by
          RFC 7230.  But some widely used servers send content-length:
          0.  Until they get fixed, we ignore it. */
