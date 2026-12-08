@@ -63,6 +63,36 @@
    own limit, until a remote endpoint acknowledges the queued data. */
 #define NGHTTP3_QPACK_MAX_UNACKED_DECODERLEN (16 * 1024)
 
+/* QPACK specific flags for nghttp3_rcbuf flags */
+
+/* NGHTTP3_QPACK_NAME_FLAG_VALIDATED is set when the validation is
+   performed for the field name.  If the field name passes the
+   validation, NGHTTP3_QPACK_NAME_FLAG_OK is set. */
+#define NGHTTP3_QPACK_NAME_FLAG_VALIDATED 0x01U
+/* NGHTTP3_QPACK_NAME_FLAG_OK is set when the field name passes the
+   validation.  If this flag is missing, the validation has failed. */
+#define NGHTTP3_QPACK_NAME_FLAG_OK 0x02U
+/* NGHTTP3_QPACK_NAME_FLAG_UPCASE is set when the field name contains
+   upper case letter found during validation. */
+#define NGHTTP3_QPACK_NAME_FLAG_UPCASE 0x04U
+
+/* NGHTTP3_QPACK_VALUE_FLAG_VALIDATED is set when the validation is
+   performed for the field value.  If the field value passes the
+   validation, NGHTTP3_QPACK_VALUE_FLAG_OK is set. */
+#define NGHTTP3_QPACK_VALUE_FLAG_VALIDATED 0x01U
+/* NGHTTP3_QPACK_VALUE_FLAG_OK is set when the field value passed the
+   validation.  If this flag is missing, the validation has failed. */
+#define NGHTTP3_QPACK_VALUE_FLAG_OK 0x02U
+/* NGHTTP3_QPACK_VALUE_FLAG_SPECIFIC_VALIDATED is set when the field
+   specific validation is performed for the field value.  If the field
+   value passes the validation, NGHTTP3_QPACK_VALUE_FLAG_SPECIFIC_OK
+   is set. */
+#define NGHTTP3_QPACK_VALUE_FLAG_SPECIFIC_VALIDATED 0x04U
+/* NGHTTP3_QPACK_VALUE_FLAG_SPECIFIC_OK is set when the field value
+   passed the field specific validation.  If this flag is missing, the
+   validation has failed. */
+#define NGHTTP3_QPACK_VALUE_FLAG_SPECIFIC_OK 0x08U
+
 /* nghttp3_qpack_indexing_mode is a indexing strategy. */
 typedef enum nghttp3_qpack_indexing_mode {
   /* NGHTTP3_QPACK_INDEXING_MODE_LITERAL means that header field

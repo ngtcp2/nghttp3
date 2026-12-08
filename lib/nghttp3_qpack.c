@@ -176,12 +176,18 @@ static nghttp3_qpack_static_entry token_stable[] = {
         .base = (uint8_t *)(N),                                                \
         .len = nghttp3_strlen_lit((N)),                                        \
         .ref = -1,                                                             \
+        .flags =                                                               \
+          NGHTTP3_QPACK_NAME_FLAG_VALIDATED | NGHTTP3_QPACK_NAME_FLAG_OK,      \
       },                                                                       \
     .value =                                                                   \
       {                                                                        \
         .base = (uint8_t *)(V),                                                \
         .len = nghttp3_strlen_lit((V)),                                        \
         .ref = -1,                                                             \
+        .flags = NGHTTP3_QPACK_VALUE_FLAG_VALIDATED |                          \
+                 NGHTTP3_QPACK_VALUE_FLAG_OK |                                 \
+                 NGHTTP3_QPACK_VALUE_FLAG_SPECIFIC_VALIDATED |                 \
+                 NGHTTP3_QPACK_VALUE_FLAG_SPECIFIC_OK,                         \
       },                                                                       \
     .token = T,                                                                \
   }
