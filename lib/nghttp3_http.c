@@ -323,6 +323,54 @@ static int check_path(const uint8_t *value, size_t len) {
   return 1;
 }
 
+static int check_field_value(nghttp3_rcbuf *value) {
+  if (value->flags & NGHTTP3_QPACK_VALUE_FLAG_VALIDATED) {
+    return (value->flags & NGHTTP3_QPACK_VALUE_FLAG_OK) != 0;
+  }
+
+  if (nghttp3_check_header_value(value->base, value->len)) {
+    if (!nghttp3_rcbuf_is_static(value)) {
+      value->flags |=
+        NGHTTP3_QPACK_VALUE_FLAG_VALIDATED | NGHTTP3_QPACK_VALUE_FLAG_OK;
+    }
+
+    return 1;
+  }
+
+  if (!nghttp3_rcbuf_is_static(value)) {
+    value->flags |= NGHTTP3_QPACK_VALUE_FLAG_VALIDATED;
+  }
+
+  return 0;
+}
+
+#define check_specific_value_def(NAME, VALIDATOR)                              \
+  static int check_##NAME##_value(nghttp3_rcbuf *value) {                      \
+    if (value->flags & NGHTTP3_QPACK_VALUE_FLAG_SPECIFIC_VALIDATED) {          \
+      return (value->flags & NGHTTP3_QPACK_VALUE_FLAG_SPECIFIC_OK) != 0;       \
+    }                                                                          \
+                                                                               \
+    if (VALIDATOR(value->base, value->len)) {                                  \
+      if (!nghttp3_rcbuf_is_static(value)) {                                   \
+        value->flags |= NGHTTP3_QPACK_VALUE_FLAG_SPECIFIC_VALIDATED |          \
+                        NGHTTP3_QPACK_VALUE_FLAG_SPECIFIC_OK;                  \
+      }                                                                        \
+                                                                               \
+      return 1;                                                                \
+    }                                                                          \
+                                                                               \
+    if (!nghttp3_rcbuf_is_static(value)) {                                     \
+      value->flags |= NGHTTP3_QPACK_VALUE_FLAG_SPECIFIC_VALIDATED;             \
+    }                                                                          \
+                                                                               \
+    return 0;                                                                  \
+  }
+
+check_specific_value_def(authority, check_authority)
+check_specific_value_def(token, check_token)
+check_specific_value_def(path, check_path)
+check_specific_value_def(scheme, check_scheme)
+
 static int http_request_on_header(nghttp3_http_state *http,
                                   const nghttp3_qpack_nv *nv, int trailers,
                                   int connect_protocol) {
@@ -330,13 +378,13 @@ static int http_request_on_header(nghttp3_http_state *http,
 
   switch (nv->token) {
   case NGHTTP3_QPACK_TOKEN__AUTHORITY:
-    if (!check_authority(nv->value->base, nv->value->len) ||
+    if (!check_authority_value(nv->value) ||
         !check_pseudo_header(http, nv, NGHTTP3_HTTP_FLAG__AUTHORITY)) {
       return NGHTTP3_ERR_MALFORMED_HTTP_HEADER;
     }
     break;
   case NGHTTP3_QPACK_TOKEN__METHOD:
-    if (!check_token(nv->value->base, nv->value->len) ||
+    if (!check_token_value(nv->value) ||
         !check_pseudo_header(http, nv, NGHTTP3_HTTP_FLAG__METHOD)) {
       return NGHTTP3_ERR_MALFORMED_HTTP_HEADER;
     }
@@ -363,7 +411,7 @@ static int http_request_on_header(nghttp3_http_state *http,
     }
     break;
   case NGHTTP3_QPACK_TOKEN__PATH:
-    if (!check_path(nv->value->base, nv->value->len) ||
+    if (!check_path_value(nv->value) ||
         !check_pseudo_header(http, nv, NGHTTP3_HTTP_FLAG__PATH)) {
       return NGHTTP3_ERR_MALFORMED_HTTP_HEADER;
     }
@@ -374,7 +422,7 @@ static int http_request_on_header(nghttp3_http_state *http,
     }
     break;
   case NGHTTP3_QPACK_TOKEN__SCHEME:
-    if (!check_scheme(nv->value->base, nv->value->len) ||
+    if (!check_scheme_value(nv->value) ||
         !check_pseudo_header(http, nv, NGHTTP3_HTTP_FLAG__SCHEME)) {
       return NGHTTP3_ERR_MALFORMED_HTTP_HEADER;
     }
@@ -389,7 +437,7 @@ static int http_request_on_header(nghttp3_http_state *http,
     /* https://datatracker.ietf.org/doc/html/rfc8441#section-4:
        :protocol contains a single value from HTTP Upgrade Token
        Registry, which is a token. */
-    if (!connect_protocol || !check_token(nv->value->base, nv->value->len) ||
+    if (!connect_protocol || !check_token_value(nv->value) ||
         !check_pseudo_header(http, nv, NGHTTP3_HTTP_FLAG__PROTOCOL)) {
       return NGHTTP3_ERR_MALFORMED_HTTP_HEADER;
     }
@@ -435,7 +483,7 @@ static int http_request_on_header(nghttp3_http_state *http,
     }
     break;
   case NGHTTP3_QPACK_TOKEN_PRIORITY:
-    if (!nghttp3_check_header_value(nv->value->base, nv->value->len)) {
+    if (!check_field_value(nv->value)) {
       http->flags &= ~NGHTTP3_HTTP_FLAG_PRIORITY;
       http->flags |= NGHTTP3_HTTP_FLAG_BAD_PRIORITY;
 
@@ -465,7 +513,7 @@ static int http_request_on_header(nghttp3_http_state *http,
       return NGHTTP3_ERR_MALFORMED_HTTP_HEADER;
     }
 
-    if (!nghttp3_check_header_value(nv->value->base, nv->value->len)) {
+    if (!check_field_value(nv->value)) {
       return NGHTTP3_ERR_REMOVE_HTTP_HEADER;
     }
   }
@@ -539,7 +587,7 @@ static int http_response_on_header(nghttp3_http_state *http,
       return NGHTTP3_ERR_MALFORMED_HTTP_HEADER;
     }
 
-    if (!nghttp3_check_header_value(nv->value->base, nv->value->len)) {
+    if (!check_field_value(nv->value)) {
       return NGHTTP3_ERR_REMOVE_HTTP_HEADER;
     }
   }
@@ -547,7 +595,7 @@ static int http_response_on_header(nghttp3_http_state *http,
   return 0;
 }
 
-static int http_check_nonempty_header_name(const uint8_t *name, size_t len);
+static int http_check_nonempty_header_name(nghttp3_rcbuf *name);
 
 int nghttp3_http_on_header(nghttp3_http_state *http, const nghttp3_qpack_nv *nv,
                            int request, int trailers, int connect_protocol) {
@@ -566,7 +614,7 @@ int nghttp3_http_on_header(nghttp3_http_state *http, const nghttp3_qpack_nv *nv,
   } else {
     http->flags |= NGHTTP3_HTTP_FLAG_PSEUDO_HEADER_DISALLOWED;
 
-    switch (http_check_nonempty_header_name(nv->name->base, nv->name->len)) {
+    switch (http_check_nonempty_header_name(nv->name)) {
     case 0:
       return NGHTTP3_ERR_REMOVE_HTTP_HEADER;
     case -1:
@@ -717,20 +765,47 @@ int nghttp3_check_header_name(const uint8_t *name, size_t len) {
 }
 
 /* http_check_nonempty_header_name validates regular header name
-   pointed by |name| of length |len|.  |len| must be greater than
-   zero.  This function returns 1 if it succeeds, or -1 if the name
-   contains a character in [A-Z], otherwise 0. */
-static int http_check_nonempty_header_name(const uint8_t *name, size_t len) {
-  const uint8_t *last;
+   |name|.  |name->len| must be greater than zero.  This function
+   returns 1 if it succeeds, or -1 if the name contains a character in
+   [A-Z], otherwise 0. */
+static int http_check_nonempty_header_name(nghttp3_rcbuf *name) {
+  const uint8_t *first, *last;
   int rv = 1;
 
-  for (last = name + len; name != last; ++name) {
-    switch (VALID_HD_NAME_CHARS[*name]) {
+  if (name->flags & NGHTTP3_QPACK_NAME_FLAG_VALIDATED) {
+    if (name->flags & NGHTTP3_QPACK_NAME_FLAG_OK) {
+      return 1;
+    }
+
+    if (name->flags & NGHTTP3_QPACK_NAME_FLAG_UPCASE) {
+      return -1;
+    }
+
+    return 0;
+  }
+
+  for (first = name->base, last = name->base + name->len; first != last;
+       ++first) {
+    switch (VALID_HD_NAME_CHARS[*first]) {
     case -1:
+      if (!nghttp3_rcbuf_is_static(name)) {
+        name->flags |=
+          NGHTTP3_QPACK_NAME_FLAG_VALIDATED | NGHTTP3_QPACK_NAME_FLAG_UPCASE;
+      }
+
       return -1;
     case 0:
       rv = 0;
       break;
+    }
+  }
+
+  if (!nghttp3_rcbuf_is_static(name)) {
+    if (rv) {
+      name->flags |=
+        NGHTTP3_QPACK_NAME_FLAG_VALIDATED | NGHTTP3_QPACK_NAME_FLAG_OK;
+    } else {
+      name->flags |= NGHTTP3_QPACK_NAME_FLAG_VALIDATED;
     }
   }
 
