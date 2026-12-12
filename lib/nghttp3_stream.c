@@ -1148,6 +1148,10 @@ size_t nghttp3_stream_get_buffered_datalen(nghttp3_stream *stream) {
   return n;
 }
 
+int nghttp3_stream_buffered_data_empty(const nghttp3_stream *stream) {
+  return nghttp3_ringbuf_len(&stream->inq) == 0;
+}
+
 int nghttp3_stream_transit_rx_http_state(nghttp3_stream *stream,
                                          nghttp3_stream_http_event event) {
   int rv;

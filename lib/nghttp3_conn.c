@@ -1842,7 +1842,7 @@ nghttp3_ssize nghttp3_conn_read_bidi(nghttp3_conn *conn, size_t *pnproc,
       rstate->left -= (uint64_t)nread;
 
       if (stream->flags & NGHTTP3_STREAM_FLAG_QPACK_DECODE_BLOCKED) {
-        if (p != end && nghttp3_stream_get_buffered_datalen(stream) == 0) {
+        if (p != end && nghttp3_stream_buffered_data_empty(stream)) {
           rv = nghttp3_stream_buffer_data(stream, p, (size_t)(end - p));
           if (rv != 0) {
             return rv;
