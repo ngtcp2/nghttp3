@@ -1403,7 +1403,8 @@ NGHTTP3_EXTERN size_t nghttp3_qpack_encoder_get_num_blocked_streams2(
  * `nghttp3_qpack_encoder_set_max_concurrent_streams` tells |encoder|
  * the maximum number of concurrent request streams that |encoder|
  * encodes QPACK field block concurrently.  This limits the number of
- * streams that waits for acknowledgement from the decoder.
+ * field sections, and thus streams, that wait for acknowledgement
+ * from the decoder.
  *
  * .. version-added:: 1.20.0
  */
