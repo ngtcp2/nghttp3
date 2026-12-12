@@ -181,6 +181,8 @@ nghttp3_decode_priority_update_frame(nghttp3_frame_priority_update *fr,
   nghttp3_ssize hdlen;
   nghttp3_raw_frame_hd hd;
   int64_t pri_elem_id;
+  uint8_t *data;
+  size_t datalen;
 
   hdlen = nghttp3_decode_raw_frame_hd(&hd, vec, veccnt);
   if (hdlen < 0) {
@@ -191,24 +193,39 @@ nghttp3_decode_priority_update_frame(nghttp3_frame_priority_update *fr,
     return NGHTTP3_ERR_INVALID_ARGUMENT;
   }
 
-  if (hd.length == 0 || (uint64_t)hdlen + hd.length > vec->len) {
+  if (hd.length == 0 ||
+      (uint64_t)hdlen + hd.length > nghttp3_vec_len(vec, veccnt)) {
     return NGHTTP3_ERR_INVALID_ARGUMENT;
   }
 
   p += hdlen;
 
   vlen = nghttp3_get_uvarintlen(p);
-  if (vlen > hd.length) {
+  if (vlen > hd.length || (size_t)hdlen + vlen != vec->len) {
     return NGHTTP3_ERR_INVALID_ARGUMENT;
   }
 
-  p = nghttp3_get_varint(&pri_elem_id, p);
+  nghttp3_get_varint(&pri_elem_id, p);
+
+  if (hd.length == vlen) {
+    data = NULL;
+    datalen = 0;
+  } else {
+    if (veccnt < 2) {
+      return NGHTTP3_ERR_INVALID_ARGUMENT;
+    }
+
+    ++vec;
+
+    data = vec->base;
+    datalen = (size_t)hd.length - vlen;
+  }
 
   *fr = (nghttp3_frame_priority_update){
     .type = hd.type,
     .pri_elem_id = pri_elem_id,
-    .data = (uint8_t *)p,
-    .datalen = (size_t)hd.length - vlen,
+    .data = data,
+    .datalen = datalen,
   };
 
   return hdlen + (nghttp3_ssize)hd.length;
