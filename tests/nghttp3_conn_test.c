@@ -6251,11 +6251,13 @@ void test_nghttp3_conn_priority_update(void) {
   nconsumed = nghttp3_conn_read_stream2(conn, 2, buf.pos, nghttp3_buf_len(&buf),
                                         /* fin = */ 0, 0);
 
-  assert_ptrdiff(NGHTTP3_ERR_H3_GENERAL_PROTOCOL_ERROR, ==, nconsumed);
+  assert_ptrdiff((nghttp3_ssize)nghttp3_buf_len(&buf), ==, nconsumed);
 
   stream = nghttp3_conn_find_stream(conn, 0);
 
-  assert_null(stream);
+  assert_true(stream->flags & NGHTTP3_STREAM_FLAG_PRIORITY_UPDATE_RECVED);
+  assert_uint32(NGHTTP3_DEFAULT_URGENCY, ==, stream->node.pri.urgency);
+  assert_uint8(0, ==, stream->node.pri.inc);
 
   nghttp3_conn_del(conn);
 
@@ -6542,7 +6544,7 @@ void test_nghttp3_conn_request_priority(void) {
 
   assert_not_null(stream);
   assert_uint32(NGHTTP3_DEFAULT_URGENCY, ==, stream->node.pri.urgency);
-  assert_uint8(0, ==, stream->node.pri.inc);
+  assert_uint8(1, ==, stream->node.pri.inc);
 
   nghttp3_qpack_encoder_free(&qenc);
   nghttp3_conn_del(conn);

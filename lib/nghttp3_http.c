@@ -165,7 +165,8 @@ int nghttp3_http_parse_priority(nghttp3_pri *dest, const uint8_t *value,
     switch (key.base[0]) {
     case 'i':
       if (val.type != SFPARSE_TYPE_BOOLEAN) {
-        return NGHTTP3_ERR_INVALID_ARGUMENT;
+        pri.inc = 0;
+        continue;
       }
 
       pri.inc = (uint8_t)val.boolean;
@@ -175,7 +176,8 @@ int nghttp3_http_parse_priority(nghttp3_pri *dest, const uint8_t *value,
       if (val.type != SFPARSE_TYPE_INTEGER ||
           val.integer < NGHTTP3_URGENCY_HIGH ||
           NGHTTP3_URGENCY_LOW < val.integer) {
-        return NGHTTP3_ERR_INVALID_ARGUMENT;
+        pri.urgency = NGHTTP3_DEFAULT_URGENCY;
+        continue;
       }
 
       pri.urgency = (uint32_t)val.integer;

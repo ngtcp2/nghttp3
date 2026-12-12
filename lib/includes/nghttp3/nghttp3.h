@@ -3537,8 +3537,11 @@ NGHTTP3_EXTERN int nghttp3_conn_is_drained2(const nghttp3_conn *conn);
  * :rfc:`9218`.
  *
  * This function does not initialize the object pointed by |dest|
- * before storing the result.  It only assigns the values that the
- * parser correctly extracted to fields.
+ * before storing the result.  If any invalid value is found in ``u``
+ * or it is not of type integer, :macro:`NGHTTP3_DEFAULT_URGENCY` is
+ * assigned to :member:`dest->urgency <nghttp3_pri.urgency>`.
+ * Likewise, if ``i`` is not of type boolean, 0 is assigned to
+ * :member:`dest->inc <nghttp3_pri.inc>`.
  *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
