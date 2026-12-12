@@ -3350,6 +3350,10 @@ void test_nghttp3_conn_http_trailers(void) {
   static const nghttp3_nv clnv[] = {
     MAKE_NV("content-length", "0"),
   };
+  static const nghttp3_nv host_trnv[] = {
+    MAKE_NV("host", "localhost"),
+    MAKE_NV("foo", "bar"),
+  };
   nghttp3_stream *stream;
   userdata ud;
   nghttp3_callbacks callbacks;
@@ -3828,6 +3832,49 @@ void test_nghttp3_conn_http_trailers(void) {
 
   assert_ptrdiff((nghttp3_ssize)nghttp3_buf_len(&buf), ==, sconsumed);
   assert_size(0, ==, ud.recv_trailer_cb.ncalled);
+
+  stream = nghttp3_conn_find_stream(conn, 0);
+
+  nghttp3_conn_del(conn);
+  nghttp3_qpack_encoder_free(&qenc);
+
+  /* trailer contains host which is ignored. */
+  nghttp3_buf_reset(&buf);
+  nghttp3_qpack_encoder_init(&qenc, 0, NGHTTP3_TEST_MAP_SEED, mem);
+
+  fr.headers = (nghttp3_frame_headers){
+    .type = NGHTTP3_FRAME_HEADERS,
+    .nva = (nghttp3_nv *)reqnv,
+    .nvlen = nghttp3_arraylen(reqnv),
+  };
+
+  nghttp3_write_frame_qpack(&buf, &qenc, 0, &fr);
+
+  fr.headers = (nghttp3_frame_headers){
+    .type = NGHTTP3_FRAME_HEADERS,
+    .nva = (nghttp3_nv *)host_trnv,
+    .nvlen = nghttp3_arraylen(host_trnv),
+  };
+
+  nghttp3_write_frame_qpack(&buf, &qenc, 0, &fr);
+
+  callbacks = (nghttp3_callbacks){
+    .recv_trailer = recv_trailer,
+  };
+
+  opts = (conn_options){
+    .callbacks = &callbacks,
+    .user_data = &ud,
+  };
+
+  setup_default_server_with_options(&conn, opts);
+
+  ud.recv_trailer_cb.ncalled = 0;
+  sconsumed = nghttp3_conn_read_stream2(conn, 0, buf.pos, nghttp3_buf_len(&buf),
+                                        /* fin = */ 0, 0);
+
+  assert_ptrdiff((nghttp3_ssize)nghttp3_buf_len(&buf), ==, sconsumed);
+  assert_size(1, ==, ud.recv_trailer_cb.ncalled);
 
   stream = nghttp3_conn_find_stream(conn, 0);
 

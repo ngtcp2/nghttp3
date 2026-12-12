@@ -443,7 +443,7 @@ static int http_request_on_header(nghttp3_http_state *http,
     }
     break;
   case NGHTTP3_QPACK_TOKEN_HOST:
-    if (!check_authority(nv->value->base, nv->value->len)) {
+    if (trailers || !check_authority(nv->value->base, nv->value->len)) {
       return NGHTTP3_ERR_REMOVE_HTTP_HEADER;
     }
     if (!check_pseudo_header(http, nv, NGHTTP3_HTTP_FLAG_HOST)) {
