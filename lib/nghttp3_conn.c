@@ -1875,6 +1875,16 @@ nghttp3_ssize nghttp3_conn_read_bidi(nghttp3_conn *conn, size_t *pnproc,
         return rv;
       }
 
+      if (p == end && fin) {
+        /* The stream ends with this field section.  Make sure that
+           HTTP message is complete before telling application so via
+           fin flag. */
+        rv = nghttp3_http_on_remote_end_stream(stream);
+        if (rv != 0) {
+          return rv;
+        }
+      }
+
       switch (stream->rx.hstate) {
       case NGHTTP3_HTTP_STATE_REQ_HEADERS_BEGIN:
         /* Only server utilizes priority information to schedule
