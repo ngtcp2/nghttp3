@@ -91,9 +91,7 @@ struct nghttp3_conn {
      streams. */
   size_t qpack_blocked_streams_cancelled;
   nghttp3_ratelim glitch_rlim;
-  struct {
-    nghttp3_pq spq;
-  } sched[NGHTTP3_URGENCY_LEVELS];
+  nghttp3_sched sched[NGHTTP3_URGENCY_LEVELS];
   const nghttp3_mem *mem;
   void *user_data;
   int server;

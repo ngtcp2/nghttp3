@@ -55,7 +55,7 @@ static int cycle_less(const nghttp3_pq_entry *lhsx,
 void test_nghttp3_tnode_schedule(void) {
   const nghttp3_mem *mem = nghttp3_mem_default();
   nghttp3_tnode node, node2;
-  nghttp3_pq pq;
+  nghttp3_sched sched = {0};
   int rv;
   nghttp3_pq_entry *ent;
   nghttp3_tnode *p;
@@ -64,9 +64,9 @@ void test_nghttp3_tnode_schedule(void) {
   nghttp3_tnode_init(&node, 0);
   node.pri.inc = 1;
 
-  nghttp3_pq_init(&pq, cycle_less, mem);
+  nghttp3_pq_init(&sched.spq, cycle_less, mem);
 
-  rv = nghttp3_tnode_schedule(&node, &pq, 0);
+  rv = nghttp3_tnode_schedule(&node, &sched, 0);
 
   assert_int(0, ==, rv);
   assert_uint64(0, ==, node.cycle);
@@ -75,32 +75,32 @@ void test_nghttp3_tnode_schedule(void) {
   nghttp3_tnode_init(&node2, 1);
   node.pri.inc = 1;
 
-  rv = nghttp3_tnode_schedule(&node2, &pq, 0);
+  rv = nghttp3_tnode_schedule(&node2, &sched, 0);
 
   assert_int(0, ==, rv);
 
   /* Rescheduling node with nwrite > 0 */
 
-  rv = nghttp3_tnode_schedule(&node, &pq, 1000);
+  rv = nghttp3_tnode_schedule(&node, &sched, 1000);
 
   assert_int(0, ==, rv);
   assert_uint64(1, ==, node.cycle);
 
   /* Rescheduling node with nwrite == 0 */
 
-  rv = nghttp3_tnode_schedule(&node, &pq, 0);
+  rv = nghttp3_tnode_schedule(&node, &sched, 0);
 
   assert_int(0, ==, rv);
   assert_uint64(1, ==, node.cycle);
 
-  nghttp3_pq_free(&pq);
+  nghttp3_pq_free(&sched.spq);
 
   /* Schedule node without incremental */
   nghttp3_tnode_init(&node, 0);
 
-  nghttp3_pq_init(&pq, cycle_less, mem);
+  nghttp3_pq_init(&sched.spq, cycle_less, mem);
 
-  rv = nghttp3_tnode_schedule(&node, &pq, 0);
+  rv = nghttp3_tnode_schedule(&node, &sched, 0);
 
   assert_int(0, ==, rv);
   assert_uint64(0, ==, node.cycle);
@@ -108,69 +108,69 @@ void test_nghttp3_tnode_schedule(void) {
   /* Schedule another node */
   nghttp3_tnode_init(&node2, 1);
 
-  rv = nghttp3_tnode_schedule(&node2, &pq, 0);
+  rv = nghttp3_tnode_schedule(&node2, &sched, 0);
 
   assert_int(0, ==, rv);
 
   /* Rescheduling node with nwrite > 0 */
 
-  rv = nghttp3_tnode_schedule(&node, &pq, 1000);
+  rv = nghttp3_tnode_schedule(&node, &sched, 1000);
 
   assert_int(0, ==, rv);
   assert_uint64(0, ==, node.cycle);
 
   /* Rescheduling node with nwrit == 0 */
 
-  rv = nghttp3_tnode_schedule(&node, &pq, 0);
+  rv = nghttp3_tnode_schedule(&node, &sched, 0);
 
   assert_int(0, ==, rv);
   assert_uint64(0, ==, node.cycle);
 
-  nghttp3_pq_free(&pq);
+  nghttp3_pq_free(&sched.spq);
 
   /* Stream with lower stream ID takes precedence */
-  nghttp3_pq_init(&pq, cycle_less, mem);
+  nghttp3_pq_init(&sched.spq, cycle_less, mem);
 
   nghttp3_tnode_init(&node2, 1);
 
-  rv = nghttp3_tnode_schedule(&node2, &pq, 0);
+  rv = nghttp3_tnode_schedule(&node2, &sched, 0);
 
   assert_int(0, ==, rv);
 
   nghttp3_tnode_init(&node, 0);
 
-  rv = nghttp3_tnode_schedule(&node, &pq, 0);
+  rv = nghttp3_tnode_schedule(&node, &sched, 0);
 
   assert_int(0, ==, rv);
 
-  ent = nghttp3_pq_top(&pq);
+  ent = nghttp3_pq_top(&sched.spq);
 
   p = nghttp3_struct_of(ent, nghttp3_tnode, pe);
 
   assert_int64(0, ==, p->id);
 
-  nghttp3_pq_free(&pq);
+  nghttp3_pq_free(&sched.spq);
 
   /* Check the same reversing push order */
-  nghttp3_pq_init(&pq, cycle_less, mem);
+  nghttp3_pq_init(&sched.spq, cycle_less, mem);
 
   nghttp3_tnode_init(&node, 0);
 
-  rv = nghttp3_tnode_schedule(&node, &pq, 0);
+  rv = nghttp3_tnode_schedule(&node, &sched, 0);
 
   assert_int(0, ==, rv);
 
   nghttp3_tnode_init(&node2, 1);
 
-  rv = nghttp3_tnode_schedule(&node2, &pq, 0);
+  rv = nghttp3_tnode_schedule(&node2, &sched, 0);
 
   assert_int(0, ==, rv);
 
-  ent = nghttp3_pq_top(&pq);
+  ent = nghttp3_pq_top(&sched.spq);
 
   p = nghttp3_struct_of(ent, nghttp3_tnode, pe);
 
   assert_int64(0, ==, p->id);
 
-  nghttp3_pq_free(&pq);
+  nghttp3_pq_free(&sched.spq);
 }

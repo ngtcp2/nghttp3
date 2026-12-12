@@ -2023,10 +2023,10 @@ static size_t conn_qpack_blocked_streams(const nghttp3_conn *conn) {
          conn->qpack_blocked_streams_cancelled;
 }
 
-static nghttp3_pq *conn_get_sched_pq(nghttp3_conn *conn, nghttp3_tnode *tnode) {
+static nghttp3_sched *conn_get_sched(nghttp3_conn *conn, nghttp3_tnode *tnode) {
   assert(tnode->pri.urgency < NGHTTP3_URGENCY_LEVELS);
 
-  return &conn->sched[tnode->pri.urgency].spq;
+  return &conn->sched[tnode->pri.urgency];
 }
 
 static nghttp3_ssize conn_decode_headers(nghttp3_conn *conn,
@@ -2812,7 +2812,7 @@ int nghttp3_conn_schedule_stream(nghttp3_conn *conn, nghttp3_stream *stream) {
   nghttp3_tnode *node = stream_get_sched_node(stream);
   int rv;
 
-  rv = nghttp3_tnode_schedule(node, conn_get_sched_pq(conn, node),
+  rv = nghttp3_tnode_schedule(node, conn_get_sched(conn, node),
                               stream->unscheduled_nwrite);
   if (rv != 0) {
     return rv;
@@ -2836,7 +2836,7 @@ void nghttp3_conn_unschedule_stream(nghttp3_conn *conn,
                                     nghttp3_stream *stream) {
   nghttp3_tnode *node = stream_get_sched_node(stream);
 
-  nghttp3_tnode_unschedule(node, conn_get_sched_pq(conn, node));
+  nghttp3_tnode_unschedule(node, conn_get_sched(conn, node));
 }
 
 int nghttp3_conn_submit_request(nghttp3_conn *conn, int64_t stream_id,
@@ -3026,7 +3026,6 @@ void nghttp3_conn_block_stream(nghttp3_conn *conn, int64_t stream_id) {
   }
 
   stream->flags |= NGHTTP3_STREAM_FLAG_FC_BLOCKED;
-  stream->unscheduled_nwrite = 0;
 
   if (nghttp3_client_stream_bidi(stream->node.id)) {
     nghttp3_conn_unschedule_stream(conn, stream);
@@ -3041,7 +3040,6 @@ void nghttp3_conn_shutdown_stream_write(nghttp3_conn *conn, int64_t stream_id) {
   }
 
   stream->flags |= NGHTTP3_STREAM_FLAG_SHUT_WR;
-  stream->unscheduled_nwrite = 0;
 
   if (nghttp3_client_stream_bidi(stream->node.id)) {
     nghttp3_conn_unschedule_stream(conn, stream);
