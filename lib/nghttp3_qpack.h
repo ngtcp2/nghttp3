@@ -52,10 +52,6 @@
    that a decoder accepts without completely processing a single field
    section, or cancelling a stream. */
 #define NGHTTP3_QPACK_MAX_ENCODERLEN (128 * 1024)
-/* NGHTTP3_QPACK_MAX_DECODERLEN is the maximum decoder stream length
-   that an encoder accepts without completely encoding a single field
-   section. */
-#define NGHTTP3_QPACK_MAX_DECODERLEN (4 * 1024)
 /* NGHTTP3_QPACK_MAX_UNACKED_DECODERLEN is the maximum decoder stream
    length that is kept in the outgoing queue of QPACK decoder stream
    without being acknowledged by a remote endpoint.  After this limit,
@@ -308,9 +304,6 @@ struct nghttp3_qpack_encoder {
      ctx.hard_max_dtable_capacity, this is not the capacity that this
      encoder is willing to use. */
   size_t decoder_max_dtable_capacity;
-  /* uninterrupted_decoderlen is the number of bytes read from decoder
-     stream without encoding a single field section. */
-  size_t uninterrupted_decoderlen;
   /* indexing_strat is the indexing strategy for fields not defined in
      nghttp3_qpack_token. */
   nghttp3_qpack_indexing_strat indexing_strat;
