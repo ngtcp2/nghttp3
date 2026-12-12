@@ -923,6 +923,7 @@ void nghttp3_qpack_encoder_init(nghttp3_qpack_encoder *encoder,
   nghttp3_ksl_init(&encoder->blocked_streams, max_cnt_greater,
                    ksl_max_cnt_greater_search,
                    sizeof(nghttp3_blocked_streams_key), mem);
+  nghttp3_idtr_init(&encoder->cancel_idtr, mem);
 
   qpack_map_init(&encoder->dtable_map);
   nghttp3_pq_init(&encoder->min_cnts, ref_min_cnt_less, mem);
@@ -949,6 +950,7 @@ static int map_stream_free(void *data, void *ptr) {
 
 void nghttp3_qpack_encoder_free(nghttp3_qpack_encoder *encoder) {
   nghttp3_pq_free(&encoder->min_cnts);
+  nghttp3_idtr_free(&encoder->cancel_idtr);
   nghttp3_ksl_free(&encoder->blocked_streams);
   nghttp3_map_each(&encoder->streams, map_stream_free,
                    (void *)encoder->ctx.mem);
@@ -1223,9 +1225,9 @@ int nghttp3_qpack_encoder_encode(nghttp3_qpack_encoder *encoder,
          blocked_stream, allow_blocking);
 
   for (i = 0; i < nvlen; ++i) {
-    rv = nghttp3_qpack_encoder_encode_nv(encoder, &max_cnt, &min_cnt,
-                                         &nv_stream_offset, rbuf, ebuf, &nva[i],
-                                         base, allow_blocking);
+    rv = nghttp3_qpack_encoder_encode_nv(
+      encoder, &max_cnt, &min_cnt, &nv_stream_offset, rbuf, ebuf, stream_id,
+      &nva[i], base, allow_blocking);
     if (rv != 0) {
       goto fail;
     }
@@ -1539,8 +1541,9 @@ qpack_encoder_get_dtable_stream_offset(nghttp3_qpack_encoder *encoder,
 int nghttp3_qpack_encoder_encode_nv(nghttp3_qpack_encoder *encoder,
                                     uint64_t *pmax_cnt, uint64_t *pmin_cnt,
                                     uint64_t *pstream_offset, nghttp3_buf *rbuf,
-                                    nghttp3_buf *ebuf, const nghttp3_nv *nv,
-                                    uint64_t base, int allow_blocking) {
+                                    nghttp3_buf *ebuf, int64_t stream_id,
+                                    const nghttp3_nv *nv, uint64_t base,
+                                    int allow_blocking) {
   uint32_t hash = 0;
   int32_t token;
   nghttp3_qpack_indexing_mode indexing_mode;
@@ -1597,7 +1600,9 @@ int nghttp3_qpack_encoder_encode_nv(nghttp3_qpack_encoder *encoder,
      Count them instead of streams because a single stream can carry
      any number of header blocks (e.g., non-final responses). */
   if (nghttp3_pq_size(&encoder->min_cnts) <
-      encoder->ctx.max_concurrent_streams) {
+        encoder->ctx.max_concurrent_streams &&
+      ((stream_id & 0x3U) ||
+       !nghttp3_idtr_is_open(&encoder->cancel_idtr, stream_id))) {
     dres = nghttp3_qpack_encoder_lookup_dtable(
       encoder, nv, token, hash, indexing_mode, encoder->krcnt, allow_blocking);
     just_index =
@@ -2512,14 +2517,28 @@ void nghttp3_qpack_encoder_ack_everything(nghttp3_qpack_encoder *encoder) {
   nghttp3_map_clear(&encoder->streams);
 }
 
-void nghttp3_qpack_encoder_cancel_stream(nghttp3_qpack_encoder *encoder,
-                                         int64_t stream_id) {
+int nghttp3_qpack_encoder_cancel_stream(nghttp3_qpack_encoder *encoder,
+                                        int64_t stream_id) {
   nghttp3_qpack_stream *stream =
     nghttp3_qpack_encoder_find_stream(encoder, stream_id);
   const nghttp3_mem *mem = encoder->ctx.mem;
+  int rv;
+
+  /* We are only interested in client bidirectional streams which can
+     send HEADERS for tracker. */
+  if (!(stream_id & 0x3U)) {
+    rv = nghttp3_idtr_open(&encoder->cancel_idtr, stream_id);
+    if (rv != 0) {
+      if (nghttp3_err_is_fatal(rv)) {
+        return rv;
+      }
+    } else if (nghttp3_ksl_len(&encoder->cancel_idtr.gap.gap) > 128) {
+      nghttp3_gaptr_drop_first_gap(&encoder->cancel_idtr.gap);
+    }
+  }
 
   if (stream == NULL) {
-    return;
+    return 0;
   }
 
   if (nghttp3_qpack_encoder_stream_is_blocked(encoder, stream)) {
@@ -2529,6 +2548,8 @@ void nghttp3_qpack_encoder_cancel_stream(nghttp3_qpack_encoder *encoder,
   qpack_encoder_remove_stream(encoder, stream);
 
   nghttp3_qpack_stream_del(stream, mem);
+
+  return 0;
 }
 
 size_t
@@ -2738,8 +2759,11 @@ nghttp3_ssize nghttp3_qpack_encoder_read_decoder(nghttp3_qpack_encoder *encoder,
         }
         break;
       case NGHTTP3_QPACK_DS_OPCODE_STREAM_CANCEL:
-        nghttp3_qpack_encoder_cancel_stream(encoder,
-                                            (int64_t)encoder->rstate.left);
+        rv = nghttp3_qpack_encoder_cancel_stream(encoder,
+                                                 (int64_t)encoder->rstate.left);
+        if (rv != 0) {
+          goto fail;
+        }
         break;
       default:
         nghttp3_unreachable();

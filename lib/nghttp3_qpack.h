@@ -39,6 +39,7 @@
 #include "nghttp3_buf.h"
 #include "nghttp3_ksl.h"
 #include "nghttp3_qpack_huffman.h"
+#include "nghttp3_idtr.h"
 
 #define NGHTTP3_QPACK_INT_MAX ((1ULL << 62) - 1)
 
@@ -289,6 +290,8 @@ struct nghttp3_qpack_encoder {
      sorted by ascending order of min_cnt to know that an entry can be
      evicted from dynamic table.  */
   nghttp3_pq min_cnts;
+  /* cancel_idtr tracks which streams are cancelled. */
+  nghttp3_idtr cancel_idtr;
   /* krcnt is Known Received Count. */
   uint64_t krcnt;
   /* state is a current state of reading decoder stream. */
@@ -364,8 +367,9 @@ void nghttp3_qpack_encoder_set_no_insert(nghttp3_qpack_encoder *encoder,
 int nghttp3_qpack_encoder_encode_nv(nghttp3_qpack_encoder *encoder,
                                     uint64_t *pmax_cnt, uint64_t *pmin_cnt,
                                     uint64_t *pstream_offset, nghttp3_buf *rbuf,
-                                    nghttp3_buf *ebuf, const nghttp3_nv *nv,
-                                    uint64_t base, int allow_blocking);
+                                    nghttp3_buf *ebuf, int64_t stream_id,
+                                    const nghttp3_nv *nv, uint64_t base,
+                                    int allow_blocking);
 
 /* nghttp3_qpack_lookup_result stores a result of table lookup. */
 typedef struct nghttp3_qpack_lookup_result {
@@ -738,9 +742,15 @@ int nghttp3_qpack_encoder_add_icnt(nghttp3_qpack_encoder *encoder, uint64_t n);
  * denoted by |stream_id| is cancelled.  This function is provided for
  * debugging purpose only.  In HTTP/3, |encoder| knows this by reading
  * decoder stream with `nghttp3_qpack_encoder_read_decoder()`.
+ *
+ * This function returns 0 if it succeeds, or one of the following
+ * negative error codes:
+ *
+ * :macro:`NGHTTP3_ERR_NOMEM`
+ *     Out of memory.
  */
-void nghttp3_qpack_encoder_cancel_stream(nghttp3_qpack_encoder *encoder,
-                                         int64_t stream_id);
+int nghttp3_qpack_encoder_cancel_stream(nghttp3_qpack_encoder *encoder,
+                                        int64_t stream_id);
 
 /*
  * nghttp3_qpack_encoder_get_stream_offset returns the encoder stream
