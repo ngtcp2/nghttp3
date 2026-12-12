@@ -1563,6 +1563,11 @@ static int conn_process_blocked_stream_data(nghttp3_conn *conn,
       }
 
       if (stream->flags & NGHTTP3_STREAM_FLAG_QPACK_DECODE_BLOCKED) {
+        rv = nghttp3_stream_shrink_buffered_data(stream);
+        if (rv != 0) {
+          return rv;
+        }
+
         break;
       }
     }

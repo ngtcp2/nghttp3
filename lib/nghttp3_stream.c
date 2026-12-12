@@ -1150,6 +1150,57 @@ int nghttp3_stream_buffer_data(nghttp3_stream *stream, const uint8_t *data,
   return 0;
 }
 
+static int stream_shrink_inq_buffer(nghttp3_stream *stream, nghttp3_buf *buf) {
+  size_t cap = nghttp3_buf_cap(buf);
+  size_t len = nghttp3_buf_len(buf);
+  size_t rawbuflen = NGHTTP3_STREAM_MIN_INQ_BUFLEN;
+  uint8_t *rawbuf;
+
+  if (len > cap / 2) {
+    return 0;
+  }
+
+  for (; rawbuflen < len; rawbuflen *= 2)
+    ;
+
+  if (rawbuflen >= cap) {
+    return 0;
+  }
+
+  rawbuf = nghttp3_mem_malloc(stream->mem, rawbuflen);
+  if (!rawbuf) {
+    return NGHTTP3_ERR_NOMEM;
+  }
+
+  memcpy(rawbuf, buf->pos, len);
+  nghttp3_buf_free(buf, stream->mem);
+  nghttp3_buf_wrap_init(buf, rawbuf, rawbuflen);
+  buf->last += len;
+
+  return 0;
+}
+
+int nghttp3_stream_shrink_buffered_data(nghttp3_stream *stream) {
+  nghttp3_ringbuf *inq = &stream->inq;
+  size_t len = nghttp3_ringbuf_len(inq);
+  int rv;
+
+  if (len == 0) {
+    return 0;
+  }
+
+  rv = stream_shrink_inq_buffer(stream, nghttp3_ringbuf_get(inq, 0));
+  if (rv != 0) {
+    return rv;
+  }
+
+  if (len == 1) {
+    return 0;
+  }
+
+  return stream_shrink_inq_buffer(stream, nghttp3_ringbuf_get(inq, len - 1));
+}
+
 size_t nghttp3_stream_get_buffered_datalen(nghttp3_stream *stream) {
   nghttp3_ringbuf *inq = &stream->inq;
   size_t len = nghttp3_ringbuf_len(inq);
