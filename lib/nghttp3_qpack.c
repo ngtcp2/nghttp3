@@ -3967,6 +3967,12 @@ int nghttp3_qpack_decoder_cancel_stream(nghttp3_qpack_decoder *decoder,
   *p = 0x40U;
   decoder->dbuf.last = nghttp3_qpack_put_varint(p, (uint64_t)stream_id, 6);
 
+  /* A field section on the cancelled stream is never decoded to its
+     end.  Cancellation concludes it instead; otherwise the encoder
+     stream data read for cancelled field sections are counted toward
+     NGHTTP3_QPACK_MAX_ENCODERLEN indefinitely. */
+  decoder->uninterrupted_encoderlen = 0;
+
   return 0;
 }
 

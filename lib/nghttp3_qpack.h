@@ -50,7 +50,7 @@
 #define NGHTTP3_QPACK_MAX_VALUELEN 65536
 /* NGHTTP3_QPACK_MAX_ENCODERLEN is the maximum encoder stream length
    that a decoder accepts without completely processing a single field
-   section. */
+   section, or cancelling a stream. */
 #define NGHTTP3_QPACK_MAX_ENCODERLEN (128 * 1024)
 /* NGHTTP3_QPACK_MAX_DECODERLEN is the maximum decoder stream length
    that an encoder accepts without completely encoding a single field
@@ -848,7 +848,8 @@ struct nghttp3_qpack_decoder {
   /* written_icnt is Insert Count written to decoder stream so far. */
   uint64_t written_icnt;
   /* uninterrupted_encoderlen is the number of bytes read from encoder
-     stream without completing a single field section. */
+     stream without completing a single field section, or cancelling
+     a stream. */
   size_t uninterrupted_encoderlen;
 };
 
