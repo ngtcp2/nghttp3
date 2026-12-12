@@ -227,6 +227,7 @@ struct nghttp3_stream {
       nghttp3_objalloc *stream_objalloc;
       nghttp3_tnode node;
       nghttp3_pq_entry qpack_blocked_pe;
+      nghttp3_pq_entry qenc_blocked_pe;
       nghttp3_stream_callbacks callbacks;
       nghttp3_ringbuf frq;
       nghttp3_ringbuf chunks;
@@ -268,6 +269,12 @@ struct nghttp3_stream {
           /* datalen is the length of data. */
           size_t datalen;
         } pri;
+        struct {
+          /* required_qenc_write_offset is the write offset of QPACK
+             encoder stream that the last field block of this stream
+             depends on. */
+          uint64_t required_qenc_write_offset;
+        } qpack;
       } tx;
 
       struct {
@@ -413,6 +420,12 @@ int nghttp3_stream_transit_rx_http_state(nghttp3_stream *stream,
                                          nghttp3_stream_http_event event);
 
 int nghttp3_stream_empty_headers_allowed(const nghttp3_stream *stream);
+
+/*
+ * nghttp3_stream_get_write_offset returns the offset of data that is
+ * written to the underlying QUIC stack.
+ */
+uint64_t nghttp3_stream_get_write_offset(const nghttp3_stream *stream);
 
 /*
  * nghttp3_stream_uni returns nonzero if stream identified by

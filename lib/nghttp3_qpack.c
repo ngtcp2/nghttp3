@@ -934,6 +934,7 @@ void nghttp3_qpack_encoder_init(nghttp3_qpack_encoder *encoder,
   encoder->last_max_dtable_update = 0;
   encoder->decoder_max_dtable_capacity = 0;
   encoder->indexing_strat = NGHTTP3_QPACK_INDEXING_STRAT_NONE;
+  encoder->stream_offset = 0;
   encoder->flags = NGHTTP3_QPACK_ENCODER_FLAG_NONE;
 
   nghttp3_qpack_read_state_reset(&encoder->rstate);
@@ -1057,7 +1058,8 @@ void nghttp3_qpack_encoder_shrink_dtable(nghttp3_qpack_encoder *encoder) {
 static int qpack_encoder_add_stream_ref(nghttp3_qpack_encoder *encoder,
                                         int64_t stream_id,
                                         nghttp3_qpack_stream *stream,
-                                        uint64_t max_cnt, uint64_t min_cnt) {
+                                        uint64_t max_cnt, uint64_t min_cnt,
+                                        uint64_t stream_offset) {
   nghttp3_qpack_header_block_ref *ref;
   const nghttp3_mem *mem = encoder->ctx.mem;
   uint64_t prev_max_cnt = 0;
@@ -1084,6 +1086,8 @@ static int qpack_encoder_add_stream_ref(nghttp3_qpack_encoder *encoder,
     }
   }
 
+  stream->stream_offset = stream_offset;
+
   rv = nghttp3_qpack_header_block_ref_new(&ref, max_cnt, min_cnt, mem);
   if (rv != 0) {
     return rv;
@@ -1104,6 +1108,18 @@ static int qpack_encoder_add_stream_ref(nghttp3_qpack_encoder *encoder,
   }
 
   return nghttp3_pq_push(&encoder->min_cnts, &ref->min_cnts_pe);
+}
+
+uint64_t nghttp3_qpack_encoder_get_stream_offset(nghttp3_qpack_encoder *encoder,
+                                                 int64_t stream_id) {
+  nghttp3_qpack_stream *stream;
+
+  stream = nghttp3_qpack_encoder_find_stream(encoder, stream_id);
+  if (!stream) {
+    return 0;
+  }
+
+  return stream->stream_offset;
 }
 
 static void qpack_encoder_remove_stream(nghttp3_qpack_encoder *encoder,
@@ -1180,6 +1196,7 @@ int nghttp3_qpack_encoder_encode(nghttp3_qpack_encoder *encoder,
   int allow_blocking;
   int blocked_stream;
   nghttp3_qpack_stream *stream;
+  uint64_t stream_offset = 0, nv_stream_offset;
 
   assert(stream_id >= 0);
   assert(stream_id <= (int64_t)NGHTTP3_MAX_VARINT);
@@ -1206,11 +1223,14 @@ int nghttp3_qpack_encoder_encode(nghttp3_qpack_encoder *encoder,
          blocked_stream, allow_blocking);
 
   for (i = 0; i < nvlen; ++i) {
-    rv = nghttp3_qpack_encoder_encode_nv(encoder, &max_cnt, &min_cnt, rbuf,
-                                         ebuf, &nva[i], base, allow_blocking);
+    rv = nghttp3_qpack_encoder_encode_nv(encoder, &max_cnt, &min_cnt,
+                                         &nv_stream_offset, rbuf, ebuf, &nva[i],
+                                         base, allow_blocking);
     if (rv != 0) {
       goto fail;
     }
+
+    stream_offset = nghttp3_max(stream_offset, nv_stream_offset);
   }
 
   rv = nghttp3_qpack_encoder_write_field_section_prefix(encoder, pbuf, max_cnt,
@@ -1224,8 +1244,8 @@ int nghttp3_qpack_encoder_encode(nghttp3_qpack_encoder *encoder,
     return 0;
   }
 
-  rv =
-    qpack_encoder_add_stream_ref(encoder, stream_id, stream, max_cnt, min_cnt);
+  rv = qpack_encoder_add_stream_ref(encoder, stream_id, stream, max_cnt,
+                                    min_cnt, stream_offset);
   if (rv != 0) {
     goto fail;
   }
@@ -1305,8 +1325,18 @@ int nghttp3_qpack_encoder_process_dtable_update(nghttp3_qpack_encoder *encoder,
 
 int nghttp3_qpack_encoder_write_set_dtable_cap(nghttp3_qpack_encoder *encoder,
                                                nghttp3_buf *ebuf, size_t cap) {
+  int rv;
+
   DEBUGF("qpack::encode: Set Dynamic Table Capacity capacity=%zu\n", cap);
-  return qpack_write_number(ebuf, 0x20U, cap, 5, encoder->ctx.mem);
+
+  rv = qpack_write_number(ebuf, 0x20U, cap, 5, encoder->ctx.mem);
+  if (rv != 0) {
+    return rv;
+  }
+
+  encoder->stream_offset += nghttp3_qpack_put_varint_len(cap, 5);
+
+  return 0;
 }
 
 nghttp3_qpack_stream *
@@ -1496,11 +1526,21 @@ static int qpack_context_check_draining(nghttp3_qpack_context *ctx,
   return ctx->dtable_sum - ent->sum > safe;
 }
 
+static uint64_t
+qpack_encoder_get_dtable_stream_offset(nghttp3_qpack_encoder *encoder,
+                                       uint64_t absidx) {
+  nghttp3_qpack_entry *ent;
+
+  ent = nghttp3_qpack_context_dtable_get(&encoder->ctx, absidx);
+
+  return ent->stream_offset;
+}
+
 int nghttp3_qpack_encoder_encode_nv(nghttp3_qpack_encoder *encoder,
                                     uint64_t *pmax_cnt, uint64_t *pmin_cnt,
-                                    nghttp3_buf *rbuf, nghttp3_buf *ebuf,
-                                    const nghttp3_nv *nv, uint64_t base,
-                                    int allow_blocking) {
+                                    uint64_t *pstream_offset, nghttp3_buf *rbuf,
+                                    nghttp3_buf *ebuf, const nghttp3_nv *nv,
+                                    uint64_t base, int allow_blocking) {
   uint32_t hash = 0;
   int32_t token;
   nghttp3_qpack_indexing_mode indexing_mode;
@@ -1516,6 +1556,8 @@ int nghttp3_qpack_encoder_encode_nv(nghttp3_qpack_encoder *encoder,
   int static_entry;
   int just_index = 0;
   int rv;
+
+  *pstream_offset = 0;
 
   token = qpack_lookup_token(nv->name, nv->namelen);
   static_entry = token != -1 && (size_t)token < nghttp3_arraylen(token_stable);
@@ -1584,6 +1626,9 @@ int nghttp3_qpack_encoder_encode_nv(nghttp3_qpack_encoder *encoder,
     *pmax_cnt = nghttp3_max(*pmax_cnt, (uint64_t)(dres.index + 1));
     *pmin_cnt = nghttp3_min(*pmin_cnt, (uint64_t)(dres.index + 1));
 
+    *pstream_offset =
+      qpack_encoder_get_dtable_stream_offset(encoder, (uint64_t)dres.index);
+
     return nghttp3_qpack_encoder_write_dynamic_indexed(
       encoder, rbuf, (uint64_t)dres.index, base);
   }
@@ -1604,6 +1649,8 @@ int nghttp3_qpack_encoder_encode_nv(nghttp3_qpack_encoder *encoder,
         new_ent = nghttp3_qpack_context_dtable_top(&encoder->ctx);
         *pmax_cnt = nghttp3_max(*pmax_cnt, new_ent->absidx + 1);
         *pmin_cnt = nghttp3_min(*pmin_cnt, new_ent->absidx + 1);
+
+        *pstream_offset = new_ent->stream_offset;
 
         return nghttp3_qpack_encoder_write_dynamic_indexed(
           encoder, rbuf, new_ent->absidx, base);
@@ -1641,6 +1688,8 @@ int nghttp3_qpack_encoder_encode_nv(nghttp3_qpack_encoder *encoder,
         *pmax_cnt = nghttp3_max(*pmax_cnt, new_ent->absidx + 1);
         *pmin_cnt = nghttp3_min(*pmin_cnt, new_ent->absidx + 1);
 
+        *pstream_offset = new_ent->stream_offset;
+
         return nghttp3_qpack_encoder_write_dynamic_indexed(
           encoder, rbuf, new_ent->absidx, base);
       }
@@ -1649,16 +1698,19 @@ int nghttp3_qpack_encoder_encode_nv(nghttp3_qpack_encoder *encoder,
     *pmax_cnt = nghttp3_max(*pmax_cnt, (uint64_t)(dres.index + 1));
     *pmin_cnt = nghttp3_min(*pmin_cnt, (uint64_t)(dres.index + 1));
 
+    *pstream_offset =
+      qpack_encoder_get_dtable_stream_offset(encoder, (uint64_t)dres.index);
+
     return nghttp3_qpack_encoder_write_dynamic_indexed_name(
       encoder, rbuf, (uint64_t)dres.index, base, nv, indexing_mode);
   }
 
   if (just_index && qpack_encoder_can_index_nv(encoder, nv, *pmin_cnt)) {
-    rv = nghttp3_qpack_encoder_dtable_literal_add(encoder, nv, token, hash);
+    rv = nghttp3_qpack_encoder_write_literal_insert(encoder, ebuf, nv);
     if (rv != 0) {
       return rv;
     }
-    rv = nghttp3_qpack_encoder_write_literal_insert(encoder, ebuf, nv);
+    rv = nghttp3_qpack_encoder_dtable_literal_add(encoder, nv, token, hash);
     if (rv != 0) {
       return rv;
     }
@@ -1666,6 +1718,8 @@ int nghttp3_qpack_encoder_encode_nv(nghttp3_qpack_encoder *encoder,
       new_ent = nghttp3_qpack_context_dtable_top(&encoder->ctx);
       *pmax_cnt = nghttp3_max(*pmax_cnt, new_ent->absidx + 1);
       *pmin_cnt = nghttp3_min(*pmin_cnt, new_ent->absidx + 1);
+
+      *pstream_offset = new_ent->stream_offset;
 
       return nghttp3_qpack_encoder_write_dynamic_indexed(encoder, rbuf,
                                                          new_ent->absidx, base);
@@ -1782,6 +1836,7 @@ int nghttp3_qpack_stream_new(nghttp3_qpack_stream **pstream, int64_t stream_id,
   nghttp3_pq_init(&stream->max_cnts, ref_max_cnt_greater, mem);
 
   stream->stream_id = stream_id;
+  stream->stream_offset = 0;
 
   *pstream = stream;
 
@@ -1896,10 +1951,10 @@ int nghttp3_qpack_encoder_write_dynamic_indexed(
  * NGHTTP3_ERR_NOMEM
  *     Out of memory.
  */
-static int
-qpack_encoder_write_indexed_name(const nghttp3_qpack_encoder *encoder,
-                                 nghttp3_buf *buf, uint8_t fb, uint64_t nameidx,
-                                 size_t prefix, const nghttp3_nv *nv) {
+static int qpack_encoder_write_indexed_name(nghttp3_qpack_encoder *encoder,
+                                            nghttp3_buf *buf, uint8_t fb,
+                                            uint64_t nameidx, size_t prefix,
+                                            const nghttp3_nv *nv) {
   int rv;
   size_t len = nghttp3_qpack_put_varint_len(nameidx, prefix);
   uint8_t *p;
@@ -1940,11 +1995,16 @@ qpack_encoder_write_indexed_name(const nghttp3_qpack_encoder *encoder,
 
   buf->last = p;
 
+  /* encoder stream */
+  if (prefix == 6) {
+    encoder->stream_offset += len;
+  }
+
   return 0;
 }
 
 int nghttp3_qpack_encoder_write_static_indexed_name(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *rbuf, uint64_t absidx,
+  nghttp3_qpack_encoder *encoder, nghttp3_buf *rbuf, uint64_t absidx,
   const nghttp3_nv *nv, nghttp3_qpack_indexing_mode indexing_mode) {
   int never = indexing_mode == NGHTTP3_QPACK_INDEXING_MODE_NEVER;
   uint8_t fb = (uint8_t)(0x50U | (never ? 0x20U : 0x00U));
@@ -1956,7 +2016,7 @@ int nghttp3_qpack_encoder_write_static_indexed_name(
 }
 
 int nghttp3_qpack_encoder_write_dynamic_indexed_name(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *rbuf, uint64_t absidx,
+  nghttp3_qpack_encoder *encoder, nghttp3_buf *rbuf, uint64_t absidx,
   uint64_t base, const nghttp3_nv *nv,
   nghttp3_qpack_indexing_mode indexing_mode) {
   int never = indexing_mode == NGHTTP3_QPACK_INDEXING_MODE_NEVER;
@@ -1989,7 +2049,7 @@ int nghttp3_qpack_encoder_write_dynamic_indexed_name(
  * NGHTTP3_ERR_NOMEM
  *     Out of memory.
  */
-static int qpack_encoder_write_literal(const nghttp3_qpack_encoder *encoder,
+static int qpack_encoder_write_literal(nghttp3_qpack_encoder *encoder,
                                        nghttp3_buf *buf, uint8_t fb,
                                        size_t prefix, const nghttp3_nv *nv) {
   int rv;
@@ -2050,11 +2110,16 @@ static int qpack_encoder_write_literal(const nghttp3_qpack_encoder *encoder,
 
   buf->last = p;
 
+  /* encoder stream */
+  if (prefix == 5) {
+    encoder->stream_offset += len;
+  }
+
   return 0;
 }
 
 int nghttp3_qpack_encoder_write_literal(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *rbuf, const nghttp3_nv *nv,
+  nghttp3_qpack_encoder *encoder, nghttp3_buf *rbuf, const nghttp3_nv *nv,
   nghttp3_qpack_indexing_mode indexing_mode) {
   int never = indexing_mode == NGHTTP3_QPACK_INDEXING_MODE_NEVER;
   uint8_t fb = (uint8_t)(0x20U | (never ? 0x10U : 0x0U));
@@ -2064,18 +2129,20 @@ int nghttp3_qpack_encoder_write_literal(
   return qpack_encoder_write_literal(encoder, rbuf, fb, 3, nv);
 }
 
-int nghttp3_qpack_encoder_write_static_insert(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *ebuf, uint64_t absidx,
-  const nghttp3_nv *nv) {
+int nghttp3_qpack_encoder_write_static_insert(nghttp3_qpack_encoder *encoder,
+                                              nghttp3_buf *ebuf,
+                                              uint64_t absidx,
+                                              const nghttp3_nv *nv) {
   DEBUGF("qpack::encode: Insert With Name Reference (static) absidx=%" PRIu64
          "\n",
          absidx);
   return qpack_encoder_write_indexed_name(encoder, ebuf, 0xC0U, absidx, 6, nv);
 }
 
-int nghttp3_qpack_encoder_write_dynamic_insert(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *ebuf, uint64_t absidx,
-  const nghttp3_nv *nv) {
+int nghttp3_qpack_encoder_write_dynamic_insert(nghttp3_qpack_encoder *encoder,
+                                               nghttp3_buf *ebuf,
+                                               uint64_t absidx,
+                                               const nghttp3_nv *nv) {
   DEBUGF("qpack::encode: Insert With Name Reference (dynamic) absidx=%" PRIu64
          "\n",
          absidx);
@@ -2083,8 +2150,9 @@ int nghttp3_qpack_encoder_write_dynamic_insert(
     encoder, ebuf, 0x80U, encoder->ctx.next_absidx - absidx - 1, 6, nv);
 }
 
-int nghttp3_qpack_encoder_write_duplicate_insert(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *ebuf, uint64_t absidx) {
+int nghttp3_qpack_encoder_write_duplicate_insert(nghttp3_qpack_encoder *encoder,
+                                                 nghttp3_buf *ebuf,
+                                                 uint64_t absidx) {
   uint64_t idx = encoder->ctx.next_absidx - absidx - 1;
   size_t len = nghttp3_qpack_put_varint_len(idx, 5);
   uint8_t *p;
@@ -2105,13 +2173,14 @@ int nghttp3_qpack_encoder_write_duplicate_insert(
   assert((size_t)(p - ebuf->last) == len);
 
   ebuf->last = p;
+  encoder->stream_offset += len;
 
   return 0;
 }
 
-int nghttp3_qpack_encoder_write_literal_insert(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *ebuf,
-  const nghttp3_nv *nv) {
+int nghttp3_qpack_encoder_write_literal_insert(nghttp3_qpack_encoder *encoder,
+                                               nghttp3_buf *ebuf,
+                                               const nghttp3_nv *nv) {
   DEBUGF("qpack::encode: Insert With Literal Name\n");
   return qpack_encoder_write_literal(encoder, ebuf, 0x40U, 5, nv);
 }
@@ -2119,7 +2188,7 @@ int nghttp3_qpack_encoder_write_literal_insert(
 int nghttp3_qpack_context_dtable_add(nghttp3_qpack_context *ctx,
                                      nghttp3_qpack_nv *qnv,
                                      nghttp3_qpack_map *dtable_map,
-                                     uint32_t hash) {
+                                     uint32_t hash, uint64_t stream_offset) {
   nghttp3_qpack_entry *new_ent, **p, *ent;
   const nghttp3_mem *mem = ctx->mem;
   size_t space;
@@ -2152,7 +2221,7 @@ int nghttp3_qpack_context_dtable_add(nghttp3_qpack_context *ctx,
   }
 
   nghttp3_qpack_entry_init(new_ent, qnv, ctx->dtable_sum, ctx->next_absidx++,
-                           hash);
+                           hash, stream_offset);
 
   if (nghttp3_ringbuf_full(&ctx->dtable)) {
     rv = nghttp3_ringbuf_reserve(
@@ -2203,8 +2272,8 @@ int nghttp3_qpack_encoder_dtable_static_add(nghttp3_qpack_encoder *encoder,
   qnv.token = shd->token;
   qnv.flags = NGHTTP3_NV_FLAG_NONE;
 
-  rv = nghttp3_qpack_context_dtable_add(&encoder->ctx, &qnv,
-                                        &encoder->dtable_map, hash);
+  rv = nghttp3_qpack_context_dtable_add(
+    &encoder->ctx, &qnv, &encoder->dtable_map, hash, encoder->stream_offset);
 
   nghttp3_rcbuf_decref(qnv.value);
 
@@ -2233,8 +2302,8 @@ int nghttp3_qpack_encoder_dtable_dynamic_add(nghttp3_qpack_encoder *encoder,
 
   nghttp3_rcbuf_incref(qnv.name);
 
-  rv = nghttp3_qpack_context_dtable_add(&encoder->ctx, &qnv,
-                                        &encoder->dtable_map, hash);
+  rv = nghttp3_qpack_context_dtable_add(
+    &encoder->ctx, &qnv, &encoder->dtable_map, hash, encoder->stream_offset);
 
   nghttp3_rcbuf_decref(qnv.value);
   nghttp3_rcbuf_decref(qnv.name);
@@ -2254,8 +2323,9 @@ int nghttp3_qpack_encoder_dtable_duplicate_add(nghttp3_qpack_encoder *encoder,
   nghttp3_rcbuf_incref(qnv.name);
   nghttp3_rcbuf_incref(qnv.value);
 
-  rv = nghttp3_qpack_context_dtable_add(&encoder->ctx, &qnv,
-                                        &encoder->dtable_map, ent->hash);
+  rv =
+    nghttp3_qpack_context_dtable_add(&encoder->ctx, &qnv, &encoder->dtable_map,
+                                     ent->hash, encoder->stream_offset);
 
   nghttp3_rcbuf_decref(qnv.name);
   nghttp3_rcbuf_decref(qnv.value);
@@ -2284,8 +2354,8 @@ int nghttp3_qpack_encoder_dtable_literal_add(nghttp3_qpack_encoder *encoder,
   qnv.token = token;
   qnv.flags = NGHTTP3_NV_FLAG_NONE;
 
-  rv = nghttp3_qpack_context_dtable_add(&encoder->ctx, &qnv,
-                                        &encoder->dtable_map, hash);
+  rv = nghttp3_qpack_context_dtable_add(
+    &encoder->ctx, &qnv, &encoder->dtable_map, hash, encoder->stream_offset);
 
   nghttp3_rcbuf_decref(qnv.value);
   nghttp3_rcbuf_decref(qnv.name);
@@ -2312,12 +2382,14 @@ nghttp3_qpack_context_dtable_top(nghttp3_qpack_context *ctx) {
 }
 
 void nghttp3_qpack_entry_init(nghttp3_qpack_entry *ent, nghttp3_qpack_nv *qnv,
-                              size_t sum, uint64_t absidx, uint32_t hash) {
+                              size_t sum, uint64_t absidx, uint32_t hash,
+                              uint64_t stream_offset) {
   ent->nv = *qnv;
   ent->map_next = NULL;
   ent->sum = sum;
   ent->absidx = absidx;
   ent->hash = hash;
+  ent->stream_offset = stream_offset;
 
   nghttp3_rcbuf_incref(ent->nv.name);
   nghttp3_rcbuf_incref(ent->nv.value);
@@ -3258,7 +3330,7 @@ int nghttp3_qpack_decoder_dtable_static_add(nghttp3_qpack_decoder *decoder) {
   qnv.token = shd->token;
   qnv.flags = NGHTTP3_NV_FLAG_NONE;
 
-  rv = nghttp3_qpack_context_dtable_add(&decoder->ctx, &qnv, NULL, 0);
+  rv = nghttp3_qpack_context_dtable_add(&decoder->ctx, &qnv, NULL, 0, 0);
 
   nghttp3_rcbuf_decref(qnv.value);
   decoder->rstate.value = NULL;
@@ -3285,7 +3357,7 @@ int nghttp3_qpack_decoder_dtable_dynamic_add(nghttp3_qpack_decoder *decoder) {
 
   nghttp3_rcbuf_incref(qnv.name);
 
-  rv = nghttp3_qpack_context_dtable_add(&decoder->ctx, &qnv, NULL, 0);
+  rv = nghttp3_qpack_context_dtable_add(&decoder->ctx, &qnv, NULL, 0, 0);
 
   nghttp3_rcbuf_decref(qnv.value);
   decoder->rstate.value = NULL;
@@ -3313,7 +3385,7 @@ int nghttp3_qpack_decoder_dtable_duplicate_add(nghttp3_qpack_decoder *decoder) {
   nghttp3_rcbuf_incref(qnv.name);
   nghttp3_rcbuf_incref(qnv.value);
 
-  rv = nghttp3_qpack_context_dtable_add(&decoder->ctx, &qnv, NULL, 0);
+  rv = nghttp3_qpack_context_dtable_add(&decoder->ctx, &qnv, NULL, 0, 0);
 
   nghttp3_rcbuf_decref(qnv.value);
   nghttp3_rcbuf_decref(qnv.name);
@@ -3339,7 +3411,7 @@ int nghttp3_qpack_decoder_dtable_literal_add(nghttp3_qpack_decoder *decoder) {
   qnv.token = qpack_lookup_token(qnv.name->base, qnv.name->len);
   qnv.flags = NGHTTP3_NV_FLAG_NONE;
 
-  rv = nghttp3_qpack_context_dtable_add(&decoder->ctx, &qnv, NULL, 0);
+  rv = nghttp3_qpack_context_dtable_add(&decoder->ctx, &qnv, NULL, 0, 0);
 
   nghttp3_rcbuf_decref(qnv.value);
   decoder->rstate.value = NULL;

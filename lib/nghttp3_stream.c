@@ -61,6 +61,7 @@ int nghttp3_stream_new(nghttp3_stream **pstream, int64_t stream_id,
     .out_chunk_objalloc = out_chunk_objalloc,
     .stream_objalloc = stream_objalloc,
     .qpack_blocked_pe.index = NGHTTP3_PQ_BAD_INDEX,
+    .qenc_blocked_pe.index = NGHTTP3_PQ_BAD_INDEX,
     .mem = mem,
     .type = NGHTTP3_STREAM_TYPE_UNKNOWN,
     .rx =
@@ -253,6 +254,11 @@ int nghttp3_stream_fill_outq(nghttp3_stream *stream) {
 
     switch (fr->hd.type) {
     case NGHTTP3_FRAME_HEADERS:
+      if (nghttp3_stream_get_write_offset(stream->conn->tx.qenc) <
+          stream->tx.qpack.required_qenc_write_offset) {
+        return 0;
+      }
+
       rv = nghttp3_stream_write_headers(stream, &fr->headers);
       if (rv != 0) {
         return rv;
@@ -559,6 +565,7 @@ int nghttp3_stream_write_header_block(nghttp3_stream *stream,
   uint8_t raw_pbuf[16];
   size_t pbuflen, rbuflen, ebuflen;
   uint64_t payloadlen;
+  uint64_t qenc_write_offset;
 
   nghttp3_buf_wrap_init(&pbuf, raw_pbuf, sizeof(raw_pbuf));
 
@@ -657,6 +664,14 @@ int nghttp3_stream_write_header_block(nghttp3_stream *stream,
     }
     nghttp3_buf_reset(ebuf);
   }
+
+  qenc_write_offset =
+    nghttp3_qpack_encoder_get_stream_offset(qenc, stream->node.id);
+  if (qenc_write_offset) {
+    ++qenc_write_offset;
+  }
+
+  stream->tx.qpack.required_qenc_write_offset = qenc_write_offset;
 
   assert(0 == nghttp3_buf_len(&pbuf));
   assert(0 == nghttp3_buf_len(rbuf));
@@ -912,13 +927,14 @@ int nghttp3_stream_is_blocked(const nghttp3_stream *stream) {
 }
 
 int nghttp3_stream_require_schedule(const nghttp3_stream *stream) {
-  if (stream->flags & NGHTTP3_STREAM_FLAG_CLOSED) {
+  if ((stream->flags &
+       (NGHTTP3_STREAM_FLAG_CLOSED | NGHTTP3_STREAM_FLAG_SHUT_WR)) ||
+      stream->qenc_blocked_pe.index != NGHTTP3_PQ_BAD_INDEX) {
     return 0;
   }
 
   return (!nghttp3_stream_outq_write_done(stream) &&
-          !(stream->flags & NGHTTP3_STREAM_FLAG_FC_BLOCKED) &&
-          !(stream->flags & NGHTTP3_STREAM_FLAG_SHUT_WR)) ||
+          !(stream->flags & NGHTTP3_STREAM_FLAG_FC_BLOCKED)) ||
          (nghttp3_ringbuf_len(&stream->frq) &&
           !(stream->flags & NGHTTP3_STREAM_FLAG_READ_DATA_BLOCKED)) ||
          (stream->flags & NGHTTP3_STREAM_FLAG_SEND_PRIORITY_UPDATE);
@@ -1331,6 +1347,10 @@ int nghttp3_stream_empty_headers_allowed(const nghttp3_stream *stream) {
   default:
     return NGHTTP3_ERR_MALFORMED_HTTP_MESSAGING;
   }
+}
+
+uint64_t nghttp3_stream_get_write_offset(const nghttp3_stream *stream) {
+  return stream->tx.offset - stream->unsent_bytes;
 }
 
 int nghttp3_stream_uni(int64_t stream_id) { return (stream_id & 0x2) != 0; }
