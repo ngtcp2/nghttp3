@@ -178,6 +178,8 @@ struct nghttp3_conn {
     nghttp3_stream *ctrl;
     nghttp3_stream *qenc;
     nghttp3_stream *qdec;
+    nghttp3_stream *strmq_head;
+    nghttp3_stream **strmq_tail;
     /* goaway_id is the latest ID sent in GOAWAY frame. */
     int64_t goaway_id;
   } tx;
@@ -246,5 +248,9 @@ int nghttp3_conn_reject_stream(nghttp3_conn *conn, nghttp3_stream *stream);
  * returns NULL if there is no such stream.
  */
 nghttp3_stream *nghttp3_conn_get_next_tx_stream(nghttp3_conn *conn);
+
+void nghttp3_conn_strmq_push(nghttp3_conn *conn, nghttp3_stream *stream);
+
+void nghttp3_conn_strmq_remove(nghttp3_conn *conn, nghttp3_stream *stream);
 
 #endif /* !defined(NGHTTP3_CONN_H) */

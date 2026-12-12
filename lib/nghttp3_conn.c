@@ -408,6 +408,8 @@ static int conn_new(nghttp3_conn **pconn, int server, int callbacks_version,
   conn->rx.max_stream_id_bidi = -4;
   nghttp3_buf_init(&conn->tx.qpack.rbuf);
   nghttp3_buf_init(&conn->tx.qpack.ebuf);
+  conn->tx.strmq_head = NULL;
+  conn->tx.strmq_tail = &conn->tx.strmq_head;
 
   *pconn = conn;
 
@@ -1483,6 +1485,7 @@ static int conn_delete_stream(nghttp3_conn *conn, nghttp3_stream *stream,
 
   assert(0 == rv);
 
+  nghttp3_conn_strmq_remove(conn, stream);
   nghttp3_stream_del(stream);
 
   return 0;
@@ -2474,6 +2477,42 @@ int nghttp3_conn_bind_qpack_streams(nghttp3_conn *conn, int64_t qenc_stream_id,
   return nghttp3_stream_write_stream_type(stream);
 }
 
+static int conn_stream_ctrl_fill_outq(nghttp3_conn *conn,
+                                      nghttp3_stream *ctrl) {
+  nghttp3_stream *stream, *next;
+  nghttp3_frame_priority_update fr;
+  ssize_t n;
+  int rv;
+
+  rv = nghttp3_stream_ctrl_fill_outq(ctrl);
+  if (rv != 0) {
+    return rv;
+  }
+
+  for (stream = conn->tx.strmq_head; stream;) {
+    fr = (nghttp3_frame_priority_update){
+      .type = NGHTTP3_FRAME_PRIORITY_UPDATE,
+      .pri_elem_id = stream->node.id,
+      .data = stream->tx.pri.data,
+      .datalen = stream->tx.pri.datalen,
+    };
+
+    n = nghttp3_stream_ctrl_fill_outq_update_priority(ctrl, &fr);
+    if (n <= 0) {
+      return (int)n;
+    }
+
+    stream->tx.pri.data = NULL;
+    stream->tx.pri.datalen = 0;
+
+    next = stream->strmq_next;
+    nghttp3_conn_strmq_remove(conn, stream);
+    stream = next;
+  }
+
+  return 0;
+}
+
 static nghttp3_ssize conn_writev_stream(nghttp3_conn *conn, int64_t *pstream_id,
                                         int *pfin, nghttp3_vec *vec,
                                         size_t veccnt, nghttp3_stream *stream) {
@@ -2484,7 +2523,12 @@ static nghttp3_ssize conn_writev_stream(nghttp3_conn *conn, int64_t *pstream_id,
 
   /* If stream is blocked by read callback, don't attempt to fill
      more. */
-  if (!(stream->flags & NGHTTP3_STREAM_FLAG_READ_DATA_BLOCKED)) {
+  if (stream == conn->tx.ctrl) {
+    rv = conn_stream_ctrl_fill_outq(conn, stream);
+    if (rv != 0) {
+      return rv;
+    }
+  } else if (!(stream->flags & NGHTTP3_STREAM_FLAG_READ_DATA_BLOCKED)) {
     rv = nghttp3_stream_fill_outq(stream);
     if (rv != 0) {
       return rv;
@@ -3205,8 +3249,6 @@ int nghttp3_conn_set_client_stream_priority(nghttp3_conn *conn,
                                             const uint8_t *data,
                                             size_t datalen) {
   nghttp3_stream *stream;
-  nghttp3_frame *fr;
-  int rv;
   uint8_t *buf = NULL;
 
   assert(!conn->server);
@@ -3231,20 +3273,14 @@ int nghttp3_conn_set_client_stream_priority(nghttp3_conn *conn,
     memcpy(buf, data, datalen);
   }
 
-  assert(conn->tx.ctrl);
-
-  rv = nghttp3_stream_frq_emplace(conn->tx.ctrl, &fr);
-  if (rv != 0) {
-    nghttp3_mem_free(conn->mem, buf);
-    return rv;
+  if (stream->tx.pri.data) {
+    nghttp3_mem_free(conn->mem, stream->tx.pri.data);
   }
 
-  fr->priority_update = (nghttp3_frame_priority_update){
-    .type = NGHTTP3_FRAME_PRIORITY_UPDATE,
-    .pri_elem_id = stream_id,
-    .data = buf,
-    .datalen = datalen,
-  };
+  stream->tx.pri.data = buf;
+  stream->tx.pri.datalen = datalen;
+
+  nghttp3_conn_strmq_push(conn, stream);
 
   return 0;
 }
@@ -3302,6 +3338,11 @@ int nghttp3_conn_is_stream_flushed(const nghttp3_conn *conn,
     return 0;
   }
 
+  if (conn->tx.ctrl && conn->tx.ctrl->node.id == stream_id &&
+      (conn->tx.ctrl->flags & NGHTTP3_STREAM_FLAG_SEND_PRIORITY_UPDATE)) {
+    return 0;
+  }
+
   if (nghttp3_ringbuf_len(&stream->frq) == 0) {
     return 1;
   }
@@ -3309,4 +3350,41 @@ int nghttp3_conn_is_stream_flushed(const nghttp3_conn *conn,
   fr = nghttp3_ringbuf_get(&stream->frq, 0);
 
   return fr->hd.type == NGHTTP3_FRAME_DATA;
+}
+
+void nghttp3_conn_strmq_push(nghttp3_conn *conn, nghttp3_stream *stream) {
+  if (stream->strmq_prev) {
+    return;
+  }
+
+  *conn->tx.strmq_tail = stream;
+  stream->strmq_prev = conn->tx.strmq_tail;
+  conn->tx.strmq_tail = &stream->strmq_next;
+
+  assert(conn->tx.ctrl);
+
+  conn->tx.ctrl->flags |= NGHTTP3_STREAM_FLAG_SEND_PRIORITY_UPDATE;
+}
+
+void nghttp3_conn_strmq_remove(nghttp3_conn *conn, nghttp3_stream *stream) {
+  if (!stream->strmq_prev) {
+    return;
+  }
+
+  *stream->strmq_prev = stream->strmq_next;
+
+  if (stream->strmq_next) {
+    stream->strmq_next->strmq_prev = stream->strmq_prev;
+  } else {
+    conn->tx.strmq_tail = stream->strmq_prev;
+  }
+
+  stream->strmq_prev = NULL;
+  stream->strmq_next = NULL;
+
+  if (!conn->tx.strmq_head) {
+    assert(conn->tx.ctrl);
+
+    conn->tx.ctrl->flags &= (uint16_t)~NGHTTP3_STREAM_FLAG_SEND_PRIORITY_UPDATE;
+  }
 }

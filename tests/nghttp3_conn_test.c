@@ -6164,9 +6164,7 @@ void test_nghttp3_conn_set_stream_priority(void) {
   nghttp3_conn *conn;
   int rv;
   nghttp3_pri pri;
-  nghttp3_frame *fr;
   nghttp3_stream *stream;
-  size_t i;
 
   /* Update stream priority by client */
   setup_default_client(&conn);
@@ -6185,23 +6183,13 @@ void test_nghttp3_conn_set_stream_priority(void) {
 
   assert_int(0, ==, rv);
 
-  stream = nghttp3_conn_find_stream(conn, 2);
+  stream = nghttp3_conn_find_stream(conn, 0);
 
-  for (i = 0; i < nghttp3_ringbuf_len(&stream->frq); ++i) {
-    fr = nghttp3_ringbuf_get(&stream->frq, i);
-    if (fr->hd.type != NGHTTP3_FRAME_PRIORITY_UPDATE) {
-      continue;
-    }
+  assert_not_null(stream);
+  assert_memn_equal(NGHTTP3_PRI_DATA, nghttp3_strlen_lit(NGHTTP3_PRI_DATA),
+                    stream->tx.pri.data, stream->tx.pri.datalen);
 
-    assert_size(strlen(NGHTTP3_PRI_DATA), ==, fr->priority_update.datalen);
-    assert_memory_equal(strlen(NGHTTP3_PRI_DATA), NGHTTP3_PRI_DATA,
-                        fr->priority_update.data);
-
-    break;
-  }
 #undef NGHTTP3_PRI_DATA
-
-  assert_size(nghttp3_ringbuf_len(&stream->frq), >, i);
 
   nghttp3_conn_del(conn);
 
@@ -6721,7 +6709,7 @@ void test_nghttp3_conn_set_client_stream_priority(void) {
   sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
                                        nghttp3_arraylen(vec));
 
-  assert_ptrdiff(1, ==, sveccnt);
+  assert_ptrdiff(2, ==, sveccnt);
   assert_int64(2, ==, stream_id);
 
   nread = nghttp3_decode_priority_update_frame(&fr, vec, (size_t)sveccnt);

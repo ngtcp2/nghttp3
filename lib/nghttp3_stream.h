@@ -60,6 +60,11 @@
    the dynamic table. */
 #define NGHTTP3_MAX_QENC_UNACKED_BYTES 16384
 
+/* NGHTTP3_MAX_CTRL_UNACKED_BYTES is the number of bytes buffered in
+   the control stream, and not yet acknowledged by a remote endpoint,
+   at which new stream data is not serialized. */
+#define NGHTTP3_MAX_CTRL_UNACKED_BYTES 16384
+
 /* NGHTTP3_STREAM_MIN_WRITELEN is the minimum length of write to cause
    the stream to reschedule. */
 #define NGHTTP3_STREAM_MIN_WRITELEN 800
@@ -147,6 +152,9 @@ typedef struct nghttp3_stream_read_state {
 /* NGHTTP3_STREAM_FLAG_PRIORITY_UPDATE_RECVED indicates that server
    received PRIORITY_UPDATE frame for this stream. */
 #define NGHTTP3_STREAM_FLAG_PRIORITY_UPDATE_RECVED 0x0800U
+/* NGHTTP3_STREAM_FLAG_SEND_PRIORITY_UPDATE indicates that the stream
+   needs to send PRIORITY_UPDATE frame. */
+#define NGHTTP3_STREAM_FLAG_SEND_PRIORITY_UPDATE 0x1000U
 
 typedef enum nghttp3_stream_http_state {
   NGHTTP3_HTTP_STATE_NONE,
@@ -227,6 +235,8 @@ struct nghttp3_stream {
          stream is blocked by QPACK decoder. */
       nghttp3_ringbuf inq;
       nghttp3_qpack_stream_context qpack_sctx;
+      nghttp3_stream **strmq_prev;
+      nghttp3_stream *strmq_next;
       /* field_blocklen is the sum of the decoded field name and value
          length. */
       size_t field_blocklen;
@@ -250,6 +260,14 @@ struct nghttp3_stream {
 
       struct {
         uint64_t offset;
+        /* pri contains priority update for client */
+        struct {
+          /* data is the pointer to the data that is sent in
+             PRIORITY_UPDATE frame */
+          uint8_t *data;
+          /* datalen is the length of data. */
+          size_t datalen;
+        } pri;
       } tx;
 
       struct {
@@ -305,6 +323,11 @@ nghttp3_ssize nghttp3_read_varint(nghttp3_varint_read_state *rvint,
 int nghttp3_stream_frq_emplace(nghttp3_stream *stream, nghttp3_frame **pfr);
 
 int nghttp3_stream_fill_outq(nghttp3_stream *stream);
+
+int nghttp3_stream_ctrl_fill_outq(nghttp3_stream *stream);
+
+nghttp3_ssize nghttp3_stream_ctrl_fill_outq_update_priority(
+  nghttp3_stream *stream, const nghttp3_frame_priority_update *fr);
 
 int nghttp3_stream_write_stream_type(nghttp3_stream *stream);
 
