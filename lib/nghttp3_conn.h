@@ -174,6 +174,12 @@ struct nghttp3_conn {
     struct {
       nghttp3_buf rbuf;
       nghttp3_buf ebuf;
+      /* blocked_streams contains the streams that are blocked by
+         QPACK encoder stream.  To avoid the deadlock due to the
+         connection flow control if the remote endpoint does not
+         extend it while buffering stream data, we need to send QPACK
+         encoder stream before stream data. */
+      nghttp3_pq blocked_streams;
     } qpack;
     nghttp3_stream *ctrl;
     nghttp3_stream *qenc;
@@ -233,6 +239,16 @@ void nghttp3_conn_qpack_blocked_streams_pop(nghttp3_conn *conn);
 
 void nghttp3_conn_qpack_blocked_streams_remove(nghttp3_conn *conn,
                                                nghttp3_stream *stream);
+
+int nghttp3_conn_qenc_blocked_streams_push(nghttp3_conn *conn,
+                                           nghttp3_stream *stream);
+
+void nghttp3_conn_qenc_blocked_streams_pop(nghttp3_conn *conn);
+
+void nghttp3_conn_qenc_blocked_streams_remove(nghttp3_conn *conn,
+                                              nghttp3_stream *stream);
+
+int nghttp3_conn_unblock_qenc_blocked_streams(nghttp3_conn *conn);
 
 int nghttp3_conn_schedule_stream(nghttp3_conn *conn, nghttp3_stream *stream);
 

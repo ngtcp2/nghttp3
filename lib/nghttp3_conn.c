@@ -275,6 +275,17 @@ static int ricnt_less(const nghttp3_pq_entry *lhsx,
   return lhs->qpack_sctx.ricnt < rhs->qpack_sctx.ricnt;
 }
 
+static int required_qenc_write_offset_less(const nghttp3_pq_entry *lhsx,
+                                           const nghttp3_pq_entry *rhsx) {
+  nghttp3_stream *lhs =
+    nghttp3_struct_of(lhsx, nghttp3_stream, qenc_blocked_pe);
+  nghttp3_stream *rhs =
+    nghttp3_struct_of(rhsx, nghttp3_stream, qenc_blocked_pe);
+
+  return lhs->tx.qpack.required_qenc_write_offset <
+         rhs->tx.qpack.required_qenc_write_offset;
+}
+
 static int cycle_less(const nghttp3_pq_entry *lhsx,
                       const nghttp3_pq_entry *rhsx) {
   const nghttp3_tnode *lhs = nghttp3_struct_of(lhsx, nghttp3_tnode, pe);
@@ -384,6 +395,9 @@ static int conn_new(nghttp3_conn **pconn, int server, int callbacks_version,
 
   nghttp3_idtr_init(&conn->remote.bidi.idtr, mem);
 
+  nghttp3_pq_init(&conn->tx.qpack.blocked_streams,
+                  required_qenc_write_offset_less, mem);
+
   nghttp3_ratelim_init(&conn->glitch_rlim, settings->glitch_ratelim_burst,
                        settings->glitch_ratelim_rate, 0);
 
@@ -476,6 +490,7 @@ void nghttp3_conn_del(nghttp3_conn *conn) {
     nghttp3_pq_free(&conn->sched[i].spq);
   }
 
+  nghttp3_pq_free(&conn->tx.qpack.blocked_streams);
   nghttp3_pq_free(&conn->qpack_blocked_streams);
 
   nghttp3_qpack_encoder_free(&conn->qenc);
@@ -1440,6 +1455,10 @@ static int conn_delete_stream(nghttp3_conn *conn, nghttp3_stream *stream,
     if (rv != 0) {
       return rv;
     }
+  }
+
+  if (stream->qenc_blocked_pe.index != NGHTTP3_PQ_BAD_INDEX) {
+    nghttp3_conn_qenc_blocked_streams_remove(conn, stream);
   }
 
   if (conn->callbacks.stream_close2) {
@@ -2554,6 +2573,16 @@ static nghttp3_ssize conn_writev_stream(nghttp3_conn *conn, int64_t *pstream_id,
     }
   }
 
+  if (conn->tx.qenc && nghttp3_stream_get_write_offset(conn->tx.qenc) <
+                         stream->tx.qpack.required_qenc_write_offset) {
+    rv = nghttp3_conn_qenc_blocked_streams_push(conn, stream);
+    if (rv != 0) {
+      return rv;
+    }
+
+    return 0;
+  }
+
   n = nghttp3_stream_writev(stream, pfin, vec, veccnt);
   /* We might just want to write stream fin without sending any stream
      data. */
@@ -2609,19 +2638,25 @@ nghttp3_ssize nghttp3_conn_writev_stream(nghttp3_conn *conn,
     }
   }
 
-  stream = nghttp3_conn_get_next_tx_stream(conn);
-  if (stream == NULL) {
-    return 0;
-  }
+  for (;;) {
+    stream = nghttp3_conn_get_next_tx_stream(conn);
+    if (stream == NULL) {
+      return 0;
+    }
 
-  ncnt = conn_writev_stream(conn, pstream_id, pfin, vec, veccnt, stream);
-  if (ncnt < 0) {
-    return ncnt;
-  }
+    ncnt = conn_writev_stream(conn, pstream_id, pfin, vec, veccnt, stream);
+    if (ncnt < 0) {
+      return ncnt;
+    }
 
-  if (nghttp3_client_stream_bidi(stream->node.id) &&
-      !nghttp3_stream_require_schedule(stream)) {
-    nghttp3_conn_unschedule_stream(conn, stream);
+    if (nghttp3_client_stream_bidi(stream->node.id) &&
+        !nghttp3_stream_require_schedule(stream)) {
+      nghttp3_conn_unschedule_stream(conn, stream);
+    }
+
+    if (ncnt || stream->qenc_blocked_pe.index == NGHTTP3_PQ_BAD_INDEX) {
+      break;
+    }
   }
 
   return ncnt;
@@ -2649,6 +2684,7 @@ nghttp3_stream *nghttp3_conn_get_next_tx_stream(nghttp3_conn *conn) {
 int nghttp3_conn_add_write_offset(nghttp3_conn *conn, int64_t stream_id,
                                   size_t n) {
   nghttp3_stream *stream = nghttp3_conn_find_stream(conn, stream_id);
+  int rv;
 
   if (stream == NULL) {
     return 0;
@@ -2657,6 +2693,13 @@ int nghttp3_conn_add_write_offset(nghttp3_conn *conn, int64_t stream_id,
   nghttp3_stream_add_outq_offset(stream, n);
 
   stream->unscheduled_nwrite += n;
+
+  if (stream == conn->tx.qenc) {
+    rv = nghttp3_conn_unblock_qenc_blocked_streams(conn);
+    if (rv != 0) {
+      return rv;
+    }
+  }
 
   if (!nghttp3_client_stream_bidi(stream->node.id)) {
     return 0;
@@ -3009,7 +3052,9 @@ int nghttp3_conn_is_stream_writable2(const nghttp3_conn *conn,
                                      int64_t stream_id) {
   const nghttp3_stream *stream = nghttp3_conn_find_stream(conn, stream_id);
 
-  if (stream == NULL) {
+  if (!stream ||
+      (conn->tx.qenc && nghttp3_stream_get_write_offset(conn->tx.qenc) <
+                          stream->tx.qpack.required_qenc_write_offset)) {
     return 0;
   }
 
@@ -3143,6 +3188,55 @@ void nghttp3_conn_qpack_blocked_streams_remove(nghttp3_conn *conn,
   assert(stream->qpack_blocked_pe.index != NGHTTP3_PQ_BAD_INDEX);
 
   nghttp3_pq_remove(&conn->qpack_blocked_streams, &stream->qpack_blocked_pe);
+}
+
+int nghttp3_conn_qenc_blocked_streams_push(nghttp3_conn *conn,
+                                           nghttp3_stream *stream) {
+  assert(stream->qenc_blocked_pe.index == NGHTTP3_PQ_BAD_INDEX);
+
+  return nghttp3_pq_push(&conn->tx.qpack.blocked_streams,
+                         &stream->qenc_blocked_pe);
+}
+
+void nghttp3_conn_qenc_blocked_streams_pop(nghttp3_conn *conn) {
+  assert(!nghttp3_pq_empty(&conn->tx.qpack.blocked_streams));
+  nghttp3_pq_pop(&conn->tx.qpack.blocked_streams);
+}
+
+void nghttp3_conn_qenc_blocked_streams_remove(nghttp3_conn *conn,
+                                              nghttp3_stream *stream) {
+  assert(!nghttp3_pq_empty(&conn->tx.qpack.blocked_streams));
+  assert(stream->qenc_blocked_pe.index != NGHTTP3_PQ_BAD_INDEX);
+
+  nghttp3_pq_remove(&conn->tx.qpack.blocked_streams, &stream->qenc_blocked_pe);
+}
+
+int nghttp3_conn_unblock_qenc_blocked_streams(nghttp3_conn *conn) {
+  nghttp3_pq *pq = &conn->tx.qpack.blocked_streams;
+  nghttp3_stream *stream;
+  uint64_t write_offset = nghttp3_stream_get_write_offset(conn->tx.qenc);
+  int rv;
+
+  for (; !nghttp3_pq_empty(pq);) {
+    stream =
+      nghttp3_struct_of(nghttp3_pq_top(pq), nghttp3_stream, qenc_blocked_pe);
+    if (stream->tx.qpack.required_qenc_write_offset > write_offset) {
+      break;
+    }
+
+    nghttp3_conn_qenc_blocked_streams_pop(conn);
+    stream->qenc_blocked_pe.index = NGHTTP3_PQ_BAD_INDEX;
+
+    if (!(stream->flags & NGHTTP3_STREAM_FLAG_FC_BLOCKED) &&
+        nghttp3_stream_require_schedule(stream)) {
+      rv = nghttp3_conn_schedule_stream(conn, stream);
+      if (rv != 0) {
+        return rv;
+      }
+    }
+  }
+
+  return 0;
 }
 
 void nghttp3_conn_set_max_client_streams_bidi(nghttp3_conn *conn,

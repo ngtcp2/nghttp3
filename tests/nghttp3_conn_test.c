@@ -80,6 +80,7 @@ static const MunitTest tests[] = {
   munit_void_test(test_nghttp3_conn_close_stream2),
   munit_void_test(test_nghttp3_conn_max_field_section_size),
   munit_void_test(test_nghttp3_conn_qpack_encoder_stream_limit),
+  munit_void_test(test_nghttp3_conn_qenc_blocked_stream),
   munit_test_end(),
 };
 
@@ -9015,6 +9016,292 @@ void test_nghttp3_conn_qpack_encoder_stream_limit(void) {
   assert_ptrdiff(0, <, sveccnt);
   assert_int64(qenc_stream->node.id, ==, stream_id);
   assert_uint64(len, <, qenc_stream->tx.offset);
+
+  nghttp3_conn_del(conn);
+}
+
+void test_nghttp3_conn_qenc_blocked_stream(void) {
+  nghttp3_conn *conn;
+  int rv;
+  nghttp3_vec vec[256];
+  nghttp3_ssize sveccnt;
+  int64_t stream_id;
+  int fin;
+  static const nghttp3_settings_entry ents[] = {
+    {
+      .id = NGHTTP3_SETTINGS_ID_QPACK_MAX_TABLE_CAPACITY,
+      .value = 4096,
+    },
+    {
+      .id = NGHTTP3_SETTINGS_ID_QPACK_BLOCKED_STREAMS,
+      .value = 100,
+    },
+  };
+  static const nghttp3_frame settings_fr = {
+    .settings =
+      {
+        .type = NGHTTP3_FRAME_SETTINGS,
+        .niv = nghttp3_arraylen(ents),
+        .iv = (nghttp3_settings_entry *)ents,
+      },
+  };
+  static const nghttp3_nv another_req_nva[] = {
+    MAKE_NV(":scheme", "https"),
+    MAKE_NV(":method", "GET"),
+    MAKE_NV(":authority", "www.example.com"),
+    MAKE_NV(":path", "/"),
+  };
+  static const nghttp3_nv nva1[] = {
+    MAKE_NV(":scheme", "https"),
+    MAKE_NV(":method", "GET"),
+    MAKE_NV(":authority", "example.com"),
+    MAKE_NV(":path", "/"),
+    MAKE_NV("referer", "https://www.example.com"),
+  };
+  static const nghttp3_nv nva2[] = {
+    MAKE_NV(":scheme", "https"),
+    MAKE_NV(":method", "GET"),
+    MAKE_NV(":authority", "example.com"),
+    MAKE_NV(":path", "/"),
+  };
+  nghttp3_stream *stream;
+  uint64_t qenc_first_block_offset;
+
+  /* Streams that depend on QPACK encoder stream is blocked if the
+     required QPACK endcoder data is not written yet. */
+  setup_default_client(&conn);
+  conn_write_initial_streams(conn);
+  conn_read_control_stream(conn, 3, &settings_fr);
+
+  rv = nghttp3_conn_submit_request(conn, 0, req_nva, nghttp3_arraylen(req_nva),
+                                   NULL, NULL);
+
+  assert_int(0, ==, rv);
+
+  /* This does not add new dynamic table entries, but references the
+     same entries added by the first requet. */
+  rv = nghttp3_conn_submit_request(conn, 4, req_nva, nghttp3_arraylen(req_nva),
+                                   NULL, NULL);
+
+  assert_int(0, ==, rv);
+
+  /* This adds new dynamic table entries and requires further QPACK
+     stream offset */
+  rv = nghttp3_conn_submit_request(
+    conn, 8, another_req_nva, nghttp3_arraylen(another_req_nva), NULL, NULL);
+
+  assert_int(0, ==, rv);
+
+  /* Stream 12 refers to the same encoder reference created by stream
+     0. */
+  rv = nghttp3_conn_submit_request(conn, 12, req_nva, nghttp3_arraylen(req_nva),
+                                   NULL, NULL);
+
+  assert_int(0, ==, rv);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(0, <, sveccnt);
+  assert_int64(6, ==, stream_id);
+  assert_uint64(0, <, conn->tx.qenc->tx.offset);
+
+  nghttp3_conn_block_stream(conn, stream_id);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(0, ==, sveccnt);
+
+  stream = nghttp3_conn_find_stream(conn, 0);
+
+  assert_not_null(stream);
+  assert_size(NGHTTP3_PQ_BAD_INDEX, !=, stream->qenc_blocked_pe.index);
+  assert_uint64(0, <, stream->tx.qpack.required_qenc_write_offset);
+  assert_false(nghttp3_tnode_is_scheduled(&stream->node));
+
+  qenc_first_block_offset = stream->tx.qpack.required_qenc_write_offset;
+
+  stream = nghttp3_conn_find_stream(conn, 4);
+
+  assert_not_null(stream);
+  assert_size(NGHTTP3_PQ_BAD_INDEX, !=, stream->qenc_blocked_pe.index);
+  assert_uint64(qenc_first_block_offset, ==,
+                stream->tx.qpack.required_qenc_write_offset);
+  assert_false(nghttp3_tnode_is_scheduled(&stream->node));
+
+  stream = nghttp3_conn_find_stream(conn, 8);
+
+  assert_not_null(stream);
+  assert_size(NGHTTP3_PQ_BAD_INDEX, !=, stream->qenc_blocked_pe.index);
+  assert_uint64(conn->tx.qenc->tx.offset, ==,
+                stream->tx.qpack.required_qenc_write_offset);
+  assert_false(nghttp3_tnode_is_scheduled(&stream->node));
+
+  stream = nghttp3_conn_find_stream(conn, 12);
+
+  assert_not_null(stream);
+  assert_size(NGHTTP3_PQ_BAD_INDEX, !=, stream->qenc_blocked_pe.index);
+  assert_uint64(qenc_first_block_offset, ==,
+                stream->tx.qpack.required_qenc_write_offset);
+  assert_false(nghttp3_tnode_is_scheduled(&stream->node));
+
+  nghttp3_conn_unblock_stream(conn, conn->tx.qenc->node.id);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(0, <, sveccnt);
+  assert_int64(6, ==, stream_id);
+  assert_uint64(qenc_first_block_offset, <,
+                nghttp3_vec_len(vec, (size_t)sveccnt));
+
+  rv = nghttp3_conn_add_write_offset(conn, stream_id,
+                                     (size_t)qenc_first_block_offset - 1);
+
+  assert_int(0, ==, rv);
+
+  nghttp3_conn_block_stream(conn, conn->tx.qenc->node.id);
+
+  stream = nghttp3_conn_find_stream(conn, 0);
+
+  assert_not_null(stream);
+  assert_size(NGHTTP3_PQ_BAD_INDEX, ==, stream->qenc_blocked_pe.index);
+  assert_true(nghttp3_tnode_is_scheduled(&stream->node));
+
+  stream = nghttp3_conn_find_stream(conn, 4);
+
+  assert_not_null(stream);
+  assert_size(NGHTTP3_PQ_BAD_INDEX, ==, stream->qenc_blocked_pe.index);
+  assert_true(nghttp3_tnode_is_scheduled(&stream->node));
+
+  /* Stream 8 is still blocked */
+  stream = nghttp3_conn_find_stream(conn, 8);
+
+  assert_not_null(stream);
+  assert_size(NGHTTP3_PQ_BAD_INDEX, !=, stream->qenc_blocked_pe.index);
+  assert_false(nghttp3_tnode_is_scheduled(&stream->node));
+
+  stream = nghttp3_conn_find_stream(conn, 12);
+
+  assert_not_null(stream);
+  assert_size(NGHTTP3_PQ_BAD_INDEX, ==, stream->qenc_blocked_pe.index);
+  assert_true(nghttp3_tnode_is_scheduled(&stream->node));
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(0, <, sveccnt);
+  assert_int64(0, ==, stream_id);
+
+  rv = nghttp3_conn_add_write_offset(
+    conn, stream_id, (size_t)nghttp3_vec_len(vec, (size_t)sveccnt));
+
+  assert_int(0, ==, rv);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(0, <, sveccnt);
+  assert_int64(4, ==, stream_id);
+
+  rv = nghttp3_conn_add_write_offset(
+    conn, stream_id, (size_t)nghttp3_vec_len(vec, (size_t)sveccnt));
+
+  assert_int(0, ==, rv);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(0, <, sveccnt);
+  assert_int64(12, ==, stream_id);
+
+  rv = nghttp3_conn_add_write_offset(
+    conn, stream_id, (size_t)nghttp3_vec_len(vec, (size_t)sveccnt));
+
+  assert_int(0, ==, rv);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(0, ==, sveccnt);
+
+  nghttp3_conn_del(conn);
+
+  /* Verify that boundary is checked per field, not block */
+  setup_default_client(&conn);
+  conn_write_initial_streams(conn);
+  conn_read_control_stream(conn, 3, &settings_fr);
+
+  rv = nghttp3_conn_submit_request(conn, 0, nva1, nghttp3_arraylen(nva1), NULL,
+                                   NULL);
+
+  assert_int(0, ==, rv);
+
+  /* This refers to the 1 field that the stream 0 is added to the
+     dynamic table, thus its qenc stream offset is smaller than stream
+     0. */
+  rv = nghttp3_conn_submit_request(conn, 4, nva2, nghttp3_arraylen(nva2), NULL,
+                                   NULL);
+
+  assert_int(0, ==, rv);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(0, <, sveccnt);
+  assert_int64(6, ==, stream_id);
+  assert_uint64(0, <, conn->tx.qenc->tx.offset);
+
+  nghttp3_conn_block_stream(conn, stream_id);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(0, ==, sveccnt);
+
+  stream = nghttp3_conn_find_stream(conn, 0);
+
+  assert_not_null(stream);
+  assert_size(NGHTTP3_PQ_BAD_INDEX, !=, stream->qenc_blocked_pe.index);
+  assert_uint64(conn->tx.qenc->tx.offset, ==,
+                stream->tx.qpack.required_qenc_write_offset);
+  assert_false(nghttp3_tnode_is_scheduled(&stream->node));
+
+  stream = nghttp3_conn_find_stream(conn, 4);
+
+  assert_not_null(stream);
+  assert_size(NGHTTP3_PQ_BAD_INDEX, !=, stream->qenc_blocked_pe.index);
+  assert_uint64(conn->tx.qenc->tx.offset, >,
+                stream->tx.qpack.required_qenc_write_offset);
+  assert_false(nghttp3_tnode_is_scheduled(&stream->node));
+
+  nghttp3_conn_unblock_stream(conn, conn->tx.qenc->node.id);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(0, <, sveccnt);
+  assert_int64(conn->tx.qenc->node.id, ==, stream_id);
+  assert_uint64(conn->tx.qenc->tx.offset, ==,
+                nghttp3_vec_len(vec, (size_t)sveccnt) + 1);
+
+  rv = nghttp3_conn_add_write_offset(
+    conn, stream_id, (size_t)stream->tx.qpack.required_qenc_write_offset);
+
+  assert_int(0, ==, rv);
+
+  stream = nghttp3_conn_find_stream(conn, 0);
+
+  assert_not_null(stream);
+  assert_size(NGHTTP3_PQ_BAD_INDEX, !=, stream->qenc_blocked_pe.index);
+  assert_false(nghttp3_tnode_is_scheduled(&stream->node));
+
+  stream = nghttp3_conn_find_stream(conn, 4);
+
+  assert_not_null(stream);
+  assert_size(NGHTTP3_PQ_BAD_INDEX, ==, stream->qenc_blocked_pe.index);
+  assert_true(nghttp3_tnode_is_scheduled(&stream->node));
 
   nghttp3_conn_del(conn);
 }

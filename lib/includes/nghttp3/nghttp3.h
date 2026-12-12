@@ -2870,6 +2870,8 @@ NGHTTP3_EXTERN int nghttp3_conn_is_stream_writable(nghttp3_conn *conn,
  *   :type:`nghttp3_read_data_callback`); or,
  * - the stream is half-closed local (e.g.,
  *   `nghttp3_conn_shutdown_stream_write` is called).
+ * - QPACK encoder stream data that this stream depends on is not
+ *   written yet.
  *
  * .. version-added:: 1.16.0
  */

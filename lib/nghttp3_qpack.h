@@ -116,6 +116,9 @@ struct nghttp3_qpack_entry {
   size_t sum;
   /* absidx is the absolute index of this entry. */
   uint64_t absidx;
+  /* stream_offset is the encoder stream offset at which the encoded
+     form of this entry ends. */
+  uint64_t stream_offset;
   /* The hash value for header name (nv.name). */
   uint32_t hash;
 };
@@ -167,6 +170,9 @@ typedef struct nghttp3_qpack_stream {
   /* max_cnts is a priority queue sorted by descending order of
      max_cnt of nghttp3_qpack_header_block_ref. */
   nghttp3_pq max_cnts;
+  /* stream_offset is the last encoder stream offset that this stream
+     depends on. */
+  uint64_t stream_offset;
 } nghttp3_qpack_stream;
 
 int nghttp3_qpack_stream_new(nghttp3_qpack_stream **pstream, int64_t stream_id,
@@ -307,6 +313,8 @@ struct nghttp3_qpack_encoder {
   /* indexing_strat is the indexing strategy for fields not defined in
      nghttp3_qpack_token. */
   nghttp3_qpack_indexing_strat indexing_strat;
+  /* stream_offset is the last encoder stream offset. */
+  uint64_t stream_offset;
   /* flags is bitwise OR of zero or more of
      NGHTTP3_QPACK_ENCODER_FLAG_*. */
   uint8_t flags;
@@ -344,7 +352,8 @@ void nghttp3_qpack_encoder_set_no_insert(nghttp3_qpack_encoder *encoder,
  * stream into |rbuf| and writes encoder stream into |ebuf|.  |nv| is
  * a header field to encode.  |base| is base.  |allow_blocking| is
  * nonzero if this stream can be blocked (or it has been blocked
- * already).
+ * already).  The offset of encoder stream that this encode requires
+ * is assigned to |*pstream_offset|.
  *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
@@ -354,9 +363,9 @@ void nghttp3_qpack_encoder_set_no_insert(nghttp3_qpack_encoder *encoder,
  */
 int nghttp3_qpack_encoder_encode_nv(nghttp3_qpack_encoder *encoder,
                                     uint64_t *pmax_cnt, uint64_t *pmin_cnt,
-                                    nghttp3_buf *rbuf, nghttp3_buf *ebuf,
-                                    const nghttp3_nv *nv, uint64_t base,
-                                    int allow_blocking);
+                                    uint64_t *pstream_offset, nghttp3_buf *rbuf,
+                                    nghttp3_buf *ebuf, const nghttp3_nv *nv,
+                                    uint64_t base, int allow_blocking);
 
 /* nghttp3_qpack_lookup_result stores a result of table lookup. */
 typedef struct nghttp3_qpack_lookup_result {
@@ -449,7 +458,7 @@ int nghttp3_qpack_encoder_write_dynamic_indexed(
  *     Out of memory.
  */
 int nghttp3_qpack_encoder_write_static_indexed_name(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *rbuf, uint64_t absidx,
+  nghttp3_qpack_encoder *encoder, nghttp3_buf *rbuf, uint64_t absidx,
   const nghttp3_nv *nv, nghttp3_qpack_indexing_mode indexing_mode);
 
 /*
@@ -467,7 +476,7 @@ int nghttp3_qpack_encoder_write_static_indexed_name(
  *     Out of memory.
  */
 int nghttp3_qpack_encoder_write_dynamic_indexed_name(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *rbuf, uint64_t absidx,
+  nghttp3_qpack_encoder *encoder, nghttp3_buf *rbuf, uint64_t absidx,
   uint64_t base, const nghttp3_nv *nv,
   nghttp3_qpack_indexing_mode indexing_mode);
 
@@ -484,7 +493,7 @@ int nghttp3_qpack_encoder_write_dynamic_indexed_name(
  *     Out of memory.
  */
 int nghttp3_qpack_encoder_write_literal(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *rbuf, const nghttp3_nv *nv,
+  nghttp3_qpack_encoder *encoder, nghttp3_buf *rbuf, const nghttp3_nv *nv,
   nghttp3_qpack_indexing_mode indexing_mode);
 
 /*
@@ -498,9 +507,10 @@ int nghttp3_qpack_encoder_write_literal(
  * NGHTTP3_ERR_NOMEM
  *     Out of memory.
  */
-int nghttp3_qpack_encoder_write_static_insert(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *ebuf, uint64_t absidx,
-  const nghttp3_nv *nv);
+int nghttp3_qpack_encoder_write_static_insert(nghttp3_qpack_encoder *encoder,
+                                              nghttp3_buf *ebuf,
+                                              uint64_t absidx,
+                                              const nghttp3_nv *nv);
 
 /*
  * nghttp3_qpack_encoder_write_dynamic_insert writes Insert With Name
@@ -513,9 +523,10 @@ int nghttp3_qpack_encoder_write_static_insert(
  * NGHTTP3_ERR_NOMEM
  *     Out of memory.
  */
-int nghttp3_qpack_encoder_write_dynamic_insert(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *ebuf, uint64_t absidx,
-  const nghttp3_nv *nv);
+int nghttp3_qpack_encoder_write_dynamic_insert(nghttp3_qpack_encoder *encoder,
+                                               nghttp3_buf *ebuf,
+                                               uint64_t absidx,
+                                               const nghttp3_nv *nv);
 
 /*
  * nghttp3_qpack_encoder_write_duplicate_insert writes Duplicate to
@@ -528,8 +539,9 @@ int nghttp3_qpack_encoder_write_dynamic_insert(
  * NGHTTP3_ERR_NOMEM
  *     Out of memory.
  */
-int nghttp3_qpack_encoder_write_duplicate_insert(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *ebuf, uint64_t absidx);
+int nghttp3_qpack_encoder_write_duplicate_insert(nghttp3_qpack_encoder *encoder,
+                                                 nghttp3_buf *ebuf,
+                                                 uint64_t absidx);
 
 /*
  * nghttp3_qpack_encoder_write_literal_insert writes Insert With
@@ -541,9 +553,9 @@ int nghttp3_qpack_encoder_write_duplicate_insert(
  * NGHTTP3_ERR_NOMEM
  *     Out of memory.
  */
-int nghttp3_qpack_encoder_write_literal_insert(
-  const nghttp3_qpack_encoder *encoder, nghttp3_buf *ebuf,
-  const nghttp3_nv *nv);
+int nghttp3_qpack_encoder_write_literal_insert(nghttp3_qpack_encoder *encoder,
+                                               nghttp3_buf *ebuf,
+                                               const nghttp3_nv *nv);
 
 int nghttp3_qpack_encoder_stream_is_blocked(
   const nghttp3_qpack_encoder *encoder, const nghttp3_qpack_stream *stream);
@@ -621,7 +633,9 @@ int nghttp3_qpack_encoder_write_set_dtable_cap(nghttp3_qpack_encoder *encoder,
 /*
  * nghttp3_qpack_context_dtable_add adds |qnv| to dynamic table.  If
  * |ctx| is a part of encoder, |dtable_map| is not NULL.  |hash| is a
- * hash value of name.
+ * hash value of name.  |stream_offset| is the encoder stream offset
+ * where this encoded field ends.  When this function is used by the
+ * decoder, it is not used and 0.
  *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
@@ -632,7 +646,7 @@ int nghttp3_qpack_encoder_write_set_dtable_cap(nghttp3_qpack_encoder *encoder,
 int nghttp3_qpack_context_dtable_add(nghttp3_qpack_context *ctx,
                                      nghttp3_qpack_nv *qnv,
                                      nghttp3_qpack_map *dtable_map,
-                                     uint32_t hash);
+                                     uint32_t hash, uint64_t stream_offset);
 
 /*
  * nghttp3_qpack_encoder_dtable_static_add adds |nv| to dynamic table
@@ -729,6 +743,14 @@ void nghttp3_qpack_encoder_cancel_stream(nghttp3_qpack_encoder *encoder,
                                          int64_t stream_id);
 
 /*
+ * nghttp3_qpack_encoder_get_stream_offset returns the encoder stream
+ * offset at which the encoded field blocks for the stream identified
+ * by |stream_id| ends.
+ */
+uint64_t nghttp3_qpack_encoder_get_stream_offset(nghttp3_qpack_encoder *encoder,
+                                                 int64_t stream_id);
+
+/*
  * nghttp3_qpack_context_dtable_get returns dynamic table entry whose
  * absolute index is |absidx|.  This function assumes that such entry
  * exists.
@@ -748,11 +770,13 @@ nghttp3_qpack_context_dtable_top(nghttp3_qpack_context *ctx);
  * field.  |sum| is the sum of table space occupied by all entries
  * inserted so far.  It does not include this entry.  |absidx| is an
  * absolute index of this entry.  |hash| is a hash of header field
- * name.  This function increases reference count of qnv->nv.name and
- * qnv->nv.value.
+ * name.  |stream_offset| is the encoder stream offset that this
+ * encoded form ends.  It is not used by the decoder.  This function
+ * increases reference count of qnv->nv.name and qnv->nv.value.
  */
 void nghttp3_qpack_entry_init(nghttp3_qpack_entry *ent, nghttp3_qpack_nv *qnv,
-                              size_t sum, uint64_t absidx, uint32_t hash);
+                              size_t sum, uint64_t absidx, uint32_t hash,
+                              uint64_t stream_offset);
 
 /*
  * nghttp3_qpack_entry_free frees memory allocated for |ent|.
