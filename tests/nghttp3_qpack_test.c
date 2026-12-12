@@ -1605,6 +1605,28 @@ void test_nghttp3_qpack_decoder_read_encoder(void) {
   nghttp3_buf_free(&ebuf, mem);
   nghttp3_buf_free(&rbuf, mem);
   nghttp3_buf_free(&pbuf, mem);
+
+  /* See variable cleared if a stream is cancelled. */
+  nghttp3_qpack_decoder_init(&dec, 4096, 1, mem);
+
+  for (i = 0; i < NGHTTP3_QPACK_MAX_ENCODERLEN; ++i) {
+    nread = nghttp3_qpack_decoder_read_encoder(&dec, &b, 1);
+
+    assert_ptrdiff(1, ==, nread);
+    assert_size(i + 1, ==, dec.uninterrupted_encoderlen);
+  }
+
+  rv = nghttp3_qpack_decoder_cancel_stream(&dec, 0);
+
+  assert_int(0, ==, rv);
+  assert_size(0, ==, dec.uninterrupted_encoderlen);
+
+  nread = nghttp3_qpack_decoder_read_encoder(&dec, &b, 1);
+
+  assert_ptrdiff(1, ==, nread);
+  assert_size(1, ==, dec.uninterrupted_encoderlen);
+
+  nghttp3_qpack_decoder_free(&dec);
 }
 
 void test_nghttp3_qpack_decoder_read_request(void) {
