@@ -34,10 +34,12 @@
 #include "nghttp3_debug.h"
 #include "nghttp3_unreachable.h"
 
-/* NGHTTP3_QPACK_MAX_QPACK_STREAMS is the maximum number of concurrent
-   nghttp3_qpack_stream object to handle a client which never cancel
-   or acknowledge header block.  After this limit, encoder stops using
-   dynamic table. */
+/* NGHTTP3_QPACK_MAX_QPACK_STREAMS is the maximum number of
+   unacknowledged header blocks (nghttp3_qpack_header_block_ref) to
+   handle a client which never cancel or acknowledge header block.
+   Because nghttp3_qpack_stream object has at least one of them, this
+   is also the maximum number of concurrent nghttp3_qpack_stream
+   object.  After this limit, encoder stops using dynamic table. */
 #define NGHTTP3_QPACK_MAX_QPACK_STREAMS 2000
 
 /* Make scalar initialization form of nghttp3_qpack_static_entry */
@@ -1552,7 +1554,10 @@ int nghttp3_qpack_encoder_encode_nv(nghttp3_qpack_encoder *encoder,
     }
   }
 
-  if (nghttp3_map_size(&encoder->streams) <
+  /* encoder->min_cnts has an entry per unacknowledged header block.
+     Count them instead of streams because a single stream can carry
+     any number of header blocks (e.g., non-final responses). */
+  if (nghttp3_pq_size(&encoder->min_cnts) <
       encoder->ctx.max_concurrent_streams) {
     dres = nghttp3_qpack_encoder_lookup_dtable(
       encoder, nv, token, hash, indexing_mode, encoder->krcnt, allow_blocking);
