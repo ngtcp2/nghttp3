@@ -3927,7 +3927,8 @@ fail:
 }
 
 static int qpack_decoder_dbuf_overflow(const nghttp3_qpack_decoder *decoder) {
-  size_t limit = nghttp3_max(decoder->ctx.max_concurrent_streams, 100);
+  size_t limit = nghttp3_max(decoder->ctx.max_concurrent_streams,
+                             NGHTTP3_QPACK_MAX_QPACK_STREAMS);
   /* 10 = nghttp3_qpack_put_varint_len((1ULL << 62) - 1, 2)) */
   return nghttp3_buf_len(&decoder->dbuf) > limit * 2 * 10;
 }
