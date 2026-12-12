@@ -4223,6 +4223,15 @@ void test_nghttp3_conn_qpack_blocked_stream(void) {
     MAKE_NV("server", "nghttp3"),
     MAKE_NV("content-length", "20"),
   };
+  static const nghttp3_nv trailer_nva[] = {
+    {
+      .name = (uint8_t *)"foo",
+      .value = (uint8_t *)"bar",
+      .namelen = 3,
+      .valuelen = 3,
+      .flags = NGHTTP3_NV_FLAG_TRY_INDEX,
+    },
+  };
   nghttp3_settings settings;
   nghttp3_qpack_encoder qenc;
   int rv;
@@ -4236,6 +4245,8 @@ void test_nghttp3_conn_qpack_blocked_stream(void) {
   userdata ud = {0};
   conn_options opts;
   uint8_t *p;
+  size_t elen;
+  size_t trailerlen;
 
   nghttp3_settings_default(&settings);
   settings.qpack_max_dtable_capacity = 4096;
@@ -4692,6 +4703,120 @@ void test_nghttp3_conn_qpack_blocked_stream(void) {
   assert_false(stream->flags & NGHTTP3_STREAM_FLAG_QPACK_DECODE_BLOCKED);
   assert_size(0, ==, ud.end_headers_cb.ncalled);
   assert_size(0, ==, ud.end_stream_cb.ncalled);
+
+  nghttp3_conn_del(conn);
+  nghttp3_qpack_encoder_free(&qenc);
+  nghttp3_buf_free(&ebuf, mem);
+
+  /* Stream that is blocked again while its buffered data is processed
+     does not keep the memory for the data that has been processed,
+     and reported as consumed. */
+  nghttp3_buf_init(&ebuf);
+  nghttp3_buf_reset(&buf);
+
+  nghttp3_qpack_encoder_init(&qenc, settings.qpack_max_dtable_capacity,
+                             NGHTTP3_TEST_MAP_SEED, mem);
+  nghttp3_qpack_encoder_set_max_blocked_streams(&qenc,
+                                                settings.qpack_blocked_streams);
+  nghttp3_qpack_encoder_set_max_dtable_capacity(
+    &qenc, settings.qpack_max_dtable_capacity);
+
+  ud = (userdata){0};
+  opts = (conn_options){
+    .callbacks = &callbacks,
+    .settings = &settings,
+    .user_data = &ud,
+  };
+
+  setup_default_client_with_options(&conn, opts);
+  nghttp3_conn_bind_qpack_streams(conn, 2, 6);
+
+  rv = nghttp3_conn_submit_request(conn, 0, req_nva, nghttp3_arraylen(req_nva),
+                                   NULL, NULL);
+
+  assert_int(0, ==, rv);
+
+  fr.headers = (nghttp3_frame_headers){
+    .type = NGHTTP3_FRAME_HEADERS,
+    .nva = (nghttp3_nv *)resp_nva,
+    .nvlen = nghttp3_arraylen(resp_nva),
+  };
+
+  nghttp3_write_frame_qpack_dyn(&buf, &ebuf, &qenc, 0, &fr);
+  nghttp3_write_frame_data(&buf, 3000);
+
+  elen = nghttp3_buf_len(&ebuf);
+  p = buf.last;
+
+  fr.headers = (nghttp3_frame_headers){
+    .type = NGHTTP3_FRAME_HEADERS,
+    .nva = (nghttp3_nv *)trailer_nva,
+    .nvlen = nghttp3_arraylen(trailer_nva),
+  };
+
+  /* Trailer HEADERS refers to the entry that is inserted after the
+     ones response HEADERS refers to. */
+  nghttp3_write_frame_qpack_dyn(&buf, &ebuf, &qenc, 0, &fr);
+
+  assert(nghttp3_buf_len(&ebuf) > elen);
+
+  trailerlen = (size_t)(buf.last - p);
+
+  assert(trailerlen > 4);
+
+  sconsumed = nghttp3_conn_read_stream2(conn, 0, buf.pos, nghttp3_buf_len(&buf),
+                                        /* fin = */ 1, 0);
+
+  assert_ptrdiff(0, <, sconsumed);
+
+  buffered_datalen = nghttp3_buf_len(&buf) - (size_t)sconsumed;
+  stream = nghttp3_conn_find_stream(conn, 0);
+
+  assert_true(stream->flags & NGHTTP3_STREAM_FLAG_QPACK_DECODE_BLOCKED);
+  assert_size(buffered_datalen, ==,
+              nghttp3_stream_get_buffered_datalen(stream));
+  assert_size(1, ==, nghttp3_ringbuf_len(&stream->inq));
+  assert_size(
+    NGHTTP3_STREAM_MIN_INQ_BUFLEN, <,
+    nghttp3_buf_cap((nghttp3_buf *)nghttp3_ringbuf_get(&stream->inq, 0)));
+
+  nghttp3_buf_reset(&buf);
+  buf.last = nghttp3_put_uvarint(buf.last, NGHTTP3_STREAM_TYPE_QPACK_ENCODER);
+
+  sconsumed = nghttp3_conn_read_stream2(conn, 7, buf.pos, nghttp3_buf_len(&buf),
+                                        /* fin = */ 0, 0);
+
+  assert_ptrdiff((nghttp3_ssize)nghttp3_buf_len(&buf), ==, sconsumed);
+
+  /* Unblock response HEADERS only. */
+  sconsumed = nghttp3_conn_read_stream2(conn, 7, ebuf.pos, elen,
+                                        /* fin = */ 0, 0);
+
+  assert_ptrdiff((nghttp3_ssize)elen, ==, sconsumed);
+  assert_true(stream->flags & NGHTTP3_STREAM_FLAG_QPACK_DECODE_BLOCKED);
+  assert_size(0, ==, ud.end_trailers_cb.ncalled);
+
+  /* Frame header and Header Block Prefix of trailer HEADERS have
+     been processed. */
+  buffered_datalen = trailerlen - 4;
+
+  assert_size(NGHTTP3_STREAM_MIN_INQ_BUFLEN, >, buffered_datalen);
+  assert_size(buffered_datalen, ==,
+              nghttp3_stream_get_buffered_datalen(stream));
+  assert_size(1, ==, nghttp3_ringbuf_len(&stream->inq));
+  assert_size(
+    NGHTTP3_STREAM_MIN_INQ_BUFLEN, ==,
+    nghttp3_buf_cap((nghttp3_buf *)nghttp3_ringbuf_get(&stream->inq, 0)));
+
+  sconsumed = nghttp3_conn_read_stream2(conn, 7, ebuf.pos + elen,
+                                        nghttp3_buf_len(&ebuf) - elen,
+                                        /* fin = */ 0, 0);
+
+  assert_ptrdiff((nghttp3_ssize)(nghttp3_buf_len(&ebuf) - elen), ==, sconsumed);
+  assert_false(stream->flags & NGHTTP3_STREAM_FLAG_QPACK_DECODE_BLOCKED);
+  assert_size(0, ==, nghttp3_stream_get_buffered_datalen(stream));
+  assert_size(1, ==, ud.end_trailers_cb.ncalled);
+  assert_size(1, ==, ud.end_stream_cb.ncalled);
 
   nghttp3_conn_del(conn);
   nghttp3_qpack_encoder_free(&qenc);

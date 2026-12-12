@@ -408,6 +408,8 @@ int nghttp3_stream_require_schedule(const nghttp3_stream *stream);
 int nghttp3_stream_buffer_data(nghttp3_stream *stream, const uint8_t *src,
                                size_t srclen);
 
+int nghttp3_stream_shrink_buffered_data(nghttp3_stream *stream);
+
 size_t nghttp3_stream_get_buffered_datalen(nghttp3_stream *stream);
 
 int nghttp3_stream_buffered_data_empty(const nghttp3_stream *stream);
