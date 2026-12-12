@@ -156,8 +156,7 @@ void nghttp3_http_record_request_method(nghttp3_stream *stream,
  * `nghttp3_http_parse_priority` parses priority HTTP header field
  * stored in the buffer pointed by |value| of length |len|.  If it
  * successfully processed header field value, it stores the result
- * into |*dest|.  This function just overwrites what it sees in the
- * header field value and does not initialize any field in |*dest|.
+ * into |*dest| as described in nghttp3_pri_parse_priority.
  *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:

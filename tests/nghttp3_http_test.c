@@ -217,7 +217,9 @@ void test_nghttp3_http_parse_priority(void) {
 
     rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
-    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
+    assert_int(0, ==, rv);
+    assert_uint32(NGHTTP3_DEFAULT_URGENCY, ==, pri.urgency);
+    assert_uint8(UINT8_MAX, ==, pri.inc);
   }
 
   {
@@ -279,7 +281,9 @@ void test_nghttp3_http_parse_priority(void) {
 
     rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
-    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
+    assert_int(0, ==, rv);
+    assert_uint32(NGHTTP3_DEFAULT_URGENCY, ==, pri.urgency);
+    assert_uint8(UINT8_MAX, ==, pri.inc);
   }
 
   {
@@ -291,7 +295,9 @@ void test_nghttp3_http_parse_priority(void) {
 
     rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
-    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
+    assert_int(0, ==, rv);
+    assert_uint32(NGHTTP3_DEFAULT_URGENCY, ==, pri.urgency);
+    assert_uint8(UINT8_MAX, ==, pri.inc);
   }
 
   {
@@ -330,7 +336,9 @@ void test_nghttp3_http_parse_priority(void) {
 
     rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
-    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
+    assert_int(0, ==, rv);
+    assert_uint32((uint32_t)-1, ==, pri.urgency);
+    assert_uint8(0, ==, pri.inc);
   }
 
   {

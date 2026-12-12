@@ -1267,7 +1267,9 @@ nghttp3_ssize nghttp3_conn_read_control(nghttp3_conn *conn,
       if (nghttp3_http_parse_priority(&rstate->fr.priority_update.pri,
                                       pri_field_value,
                                       pri_field_valuelen) != 0) {
-        return NGHTTP3_ERR_H3_GENERAL_PROTOCOL_ERROR;
+        rstate->fr.priority_update.pri = (nghttp3_pri){
+          .urgency = NGHTTP3_DEFAULT_URGENCY,
+        };
       }
 
       rv = nghttp3_conn_on_priority_update(conn, &rstate->fr.priority_update);
