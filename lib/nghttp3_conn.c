@@ -2595,11 +2595,27 @@ static nghttp3_ssize conn_writev_stream(nghttp3_conn *conn, int64_t *pstream_id,
   return (nghttp3_ssize)n;
 }
 
+/*
+ * conn_get_num_scheduled_streams returns the number of the scheduled
+ * stream across all schedulers.
+ */
+static size_t conn_get_num_scheduled_streams(nghttp3_conn *conn) {
+  size_t n = 0;
+  size_t i;
+
+  for (i = 0; i < nghttp3_arraylen(conn->sched); ++i) {
+    n += nghttp3_pq_size(&conn->sched[i].spq);
+  }
+
+  return n;
+}
+
 nghttp3_ssize nghttp3_conn_writev_stream(nghttp3_conn *conn,
                                          int64_t *pstream_id, int *pfin,
                                          nghttp3_vec *vec, size_t veccnt) {
   nghttp3_ssize ncnt;
   nghttp3_stream *stream;
+  size_t i;
   int rv;
 
   *pstream_id = -1;
@@ -2638,7 +2654,7 @@ nghttp3_ssize nghttp3_conn_writev_stream(nghttp3_conn *conn,
     }
   }
 
-  for (;;) {
+  for (i = conn_get_num_scheduled_streams(conn); i > 0; --i) {
     stream = nghttp3_conn_get_next_tx_stream(conn);
     if (stream == NULL) {
       return 0;
@@ -2654,12 +2670,12 @@ nghttp3_ssize nghttp3_conn_writev_stream(nghttp3_conn *conn,
       nghttp3_conn_unschedule_stream(conn, stream);
     }
 
-    if (ncnt || stream->qenc_blocked_pe.index == NGHTTP3_PQ_BAD_INDEX) {
-      break;
+    if (ncnt || nghttp3_tnode_is_scheduled(&stream->node)) {
+      return ncnt;
     }
   }
 
-  return ncnt;
+  return 0;
 }
 
 nghttp3_stream *nghttp3_conn_get_next_tx_stream(nghttp3_conn *conn) {

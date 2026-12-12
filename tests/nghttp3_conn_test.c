@@ -81,6 +81,7 @@ static const MunitTest tests[] = {
   munit_void_test(test_nghttp3_conn_max_field_section_size),
   munit_void_test(test_nghttp3_conn_qpack_encoder_stream_limit),
   munit_void_test(test_nghttp3_conn_qenc_blocked_stream),
+  munit_void_test(test_nghttp3_conn_writev_stream_read_blocked),
   munit_test_end(),
 };
 
@@ -423,6 +424,26 @@ static nghttp3_ssize stream_data_almost_overflow_read_data(
   return 1;
 }
 #endif /* SIZE_MAX > UINT32_MAX */
+
+static nghttp3_ssize resume_stream_then_block_read_data(
+  nghttp3_conn *conn, int64_t stream_id, nghttp3_vec *vec, size_t veccnt,
+  uint32_t *pflags, void *user_data, void *stream_user_data) {
+  int64_t *presume_stream_id = stream_user_data;
+  int rv;
+
+  (void)stream_id;
+  (void)vec;
+  (void)veccnt;
+  (void)pflags;
+  (void)user_data;
+
+  rv = nghttp3_conn_resume_stream(conn, *presume_stream_id);
+  if (rv != 0) {
+    return NGHTTP3_ERR_CALLBACK_FAILURE;
+  }
+
+  return NGHTTP3_ERR_WOULDBLOCK;
+}
 
 static int stop_sending(nghttp3_conn *conn, int64_t stream_id,
                         uint64_t app_error_code, void *user_data,
@@ -9302,6 +9323,154 @@ void test_nghttp3_conn_qenc_blocked_stream(void) {
   assert_not_null(stream);
   assert_size(NGHTTP3_PQ_BAD_INDEX, ==, stream->qenc_blocked_pe.index);
   assert_true(nghttp3_tnode_is_scheduled(&stream->node));
+
+  nghttp3_conn_del(conn);
+}
+
+void test_nghttp3_conn_writev_stream_read_blocked(void) {
+  nghttp3_conn *conn;
+  nghttp3_stream *stream;
+  int rv;
+  nghttp3_vec vec[256];
+  int fin;
+  int64_t stream_id;
+  nghttp3_ssize sveccnt;
+  nghttp3_data_reader dr;
+  userdata ud = {0};
+  conn_options opts;
+  int64_t resume_stream_ids[] = {4, 0};
+
+  /* A stream that gets blocked by read_data callback does not hide
+     the other stream that has data to send. */
+  opts = (conn_options){
+    .user_data = &ud,
+  };
+
+  setup_default_server_with_options(&conn, opts);
+  conn_write_initial_streams(conn);
+  conn->remote.bidi.max_client_streams = 2;
+
+  nghttp3_conn_create_stream(conn, &stream, 0);
+  nghttp3_conn_create_stream(conn, &stream, 4);
+
+  ud.data.nblock = 2;
+  dr.read_data = block_then_step_read_data;
+  rv = nghttp3_conn_submit_response(conn, 0, resp_nva,
+                                    nghttp3_arraylen(resp_nva), &dr);
+
+  assert_int(0, ==, rv);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(1, ==, sveccnt);
+  assert_int64(0, ==, stream_id);
+  assert_false(fin);
+  assert_size(1, ==, ud.data.nblock);
+
+  rv = nghttp3_conn_add_write_offset(
+    conn, stream_id, (size_t)nghttp3_vec_len(vec, (size_t)sveccnt));
+
+  assert_int(0, ==, rv);
+
+  rv = nghttp3_conn_submit_response(conn, 4, resp_nva,
+                                    nghttp3_arraylen(resp_nva), NULL);
+
+  assert_int(0, ==, rv);
+
+  /* Stream 0 is scheduled before stream 4, but it still has no data
+     to send. */
+  rv = nghttp3_conn_resume_stream(conn, 0);
+
+  assert_int(0, ==, rv);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(1, ==, sveccnt);
+  assert_int64(4, ==, stream_id);
+  assert_true(fin);
+  assert_size(0, ==, ud.data.nblock);
+
+  rv = nghttp3_conn_add_write_offset(
+    conn, stream_id, (size_t)nghttp3_vec_len(vec, (size_t)sveccnt));
+
+  assert_int(0, ==, rv);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(0, ==, sveccnt);
+  assert_int64(-1, ==, stream_id);
+  assert_false(fin);
+
+  rv = nghttp3_conn_resume_stream(conn, 0);
+
+  assert_int(0, ==, rv);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(0, ==, sveccnt);
+  assert_int64(0, ==, stream_id);
+  assert_true(fin);
+
+  nghttp3_conn_del(conn);
+
+  /* Streams that have no data to send, and are scheduled again by
+     read_data callback of the other stream do not make
+     nghttp3_conn_writev_stream spin. */
+  setup_default_server(&conn);
+  conn_write_initial_streams(conn);
+  conn->remote.bidi.max_client_streams = 2;
+
+  nghttp3_conn_create_stream(conn, &stream, 0);
+  stream->user_data = &resume_stream_ids[0];
+
+  nghttp3_conn_create_stream(conn, &stream, 4);
+  stream->user_data = &resume_stream_ids[1];
+
+  dr.read_data = resume_stream_then_block_read_data;
+  rv = nghttp3_conn_submit_response(conn, 0, resp_nva,
+                                    nghttp3_arraylen(resp_nva), &dr);
+
+  assert_int(0, ==, rv);
+
+  rv = nghttp3_conn_submit_response(conn, 4, resp_nva,
+                                    nghttp3_arraylen(resp_nva), &dr);
+
+  assert_int(0, ==, rv);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(1, ==, sveccnt);
+  assert_int64(0, ==, stream_id);
+  assert_false(fin);
+
+  rv = nghttp3_conn_add_write_offset(
+    conn, stream_id, (size_t)nghttp3_vec_len(vec, (size_t)sveccnt));
+
+  assert_int(0, ==, rv);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(1, ==, sveccnt);
+  assert_int64(4, ==, stream_id);
+  assert_false(fin);
+
+  rv = nghttp3_conn_add_write_offset(
+    conn, stream_id, (size_t)nghttp3_vec_len(vec, (size_t)sveccnt));
+
+  assert_int(0, ==, rv);
+
+  sveccnt = nghttp3_conn_writev_stream(conn, &stream_id, &fin, vec,
+                                       nghttp3_arraylen(vec));
+
+  assert_ptrdiff(0, ==, sveccnt);
+  assert_int64(-1, ==, stream_id);
+  assert_false(fin);
 
   nghttp3_conn_del(conn);
 }
