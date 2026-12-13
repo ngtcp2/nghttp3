@@ -32,7 +32,8 @@
 #include "nghttp3_test_helper.h"
 
 static const MunitTest tests[] = {
-  munit_void_test(test_nghttp3_http_parse_priority),
+  munit_void_test(test_nghttp3_pri_parse_priority),
+  munit_void_test(test_nghttp3_pri_parse_priority2),
   munit_void_test(test_nghttp3_check_header_value),
   munit_void_test(test_nghttp3_check_header_name),
   munit_test_end(),
@@ -43,22 +44,8 @@ const MunitSuite http_suite = {
   .tests = tests,
 };
 
-void test_nghttp3_http_parse_priority(void) {
+void test_nghttp3_pri_parse_priority(void) {
   int rv;
-
-  {
-    nghttp3_pri pri = {
-      .urgency = (uint32_t)-1,
-      .inc = UINT8_MAX,
-    };
-    static const uint8_t v[] = "";
-
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
-
-    assert_int(0, ==, rv);
-    assert_uint32((uint32_t)-1, ==, pri.urgency);
-    assert_uint8(UINT8_MAX, ==, pri.inc);
-  }
 
   {
     nghttp3_pri pri = {
@@ -81,7 +68,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "u=1";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(0, ==, rv);
     assert_uint32((uint32_t)1, ==, pri.urgency);
@@ -95,7 +82,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "i";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(0, ==, rv);
     assert_uint32((uint32_t)-1, ==, pri.urgency);
@@ -109,7 +96,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "i=?0";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(0, ==, rv);
     assert_uint32((uint32_t)-1, ==, pri.urgency);
@@ -123,7 +110,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "u=7,i";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(0, ==, rv);
     assert_uint32((uint32_t)7, ==, pri.urgency);
@@ -137,7 +124,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "u=0,i=?0";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(0, ==, rv);
     assert_uint32((uint32_t)0, ==, pri.urgency);
@@ -151,7 +138,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "u=3, i";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(0, ==, rv);
     assert_uint32((uint32_t)3, ==, pri.urgency);
@@ -165,7 +152,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "u=0, i, i=?0, u=6";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(0, ==, rv);
     assert_uint32((uint32_t)6, ==, pri.urgency);
@@ -179,7 +166,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "u=0,";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
   }
@@ -191,7 +178,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "u=0, ";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
   }
@@ -203,7 +190,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "u=";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
   }
@@ -215,11 +202,9 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "u";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
-    assert_int(0, ==, rv);
-    assert_uint32(NGHTTP3_DEFAULT_URGENCY, ==, pri.urgency);
-    assert_uint8(UINT8_MAX, ==, pri.inc);
+    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
   }
 
   {
@@ -229,7 +214,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "i=?1";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(0, ==, rv);
     assert_uint32((uint32_t)-1, ==, pri.urgency);
@@ -243,7 +228,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "i=?2";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
   }
@@ -255,7 +240,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "i=?";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
   }
@@ -267,7 +252,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "i=";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
   }
@@ -279,11 +264,9 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "u=-1";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
-    assert_int(0, ==, rv);
-    assert_uint32(NGHTTP3_DEFAULT_URGENCY, ==, pri.urgency);
-    assert_uint8(UINT8_MAX, ==, pri.inc);
+    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
   }
 
   {
@@ -293,11 +276,9 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "u=8";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
-    assert_int(0, ==, rv);
-    assert_uint32(NGHTTP3_DEFAULT_URGENCY, ==, pri.urgency);
-    assert_uint8(UINT8_MAX, ==, pri.inc);
+    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
   }
 
   {
@@ -308,7 +289,7 @@ void test_nghttp3_http_parse_priority(void) {
     static const uint8_t v[] =
       "i=?0, u=1, a=(x y z), u=2; i=?0;foo=\",,,\", i=?1;i=?0; u=6";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(0, ==, rv);
     assert_uint32((uint32_t)2, ==, pri.urgency);
@@ -322,7 +303,7 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = {'u', '='};
 
-    rv = nghttp3_http_parse_priority(&pri, v, sizeof(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, sizeof(v));
 
     assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
   }
@@ -334,11 +315,9 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "i=1";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
-    assert_int(0, ==, rv);
-    assert_uint32((uint32_t)-1, ==, pri.urgency);
-    assert_uint8(0, ==, pri.inc);
+    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
   }
 
   {
@@ -348,11 +327,247 @@ void test_nghttp3_http_parse_priority(void) {
     };
     static const uint8_t v[] = "ii=1, u=7";
 
-    rv = nghttp3_http_parse_priority(&pri, v, nghttp3_strlen_lit(v));
+    rv = nghttp3_pri_parse_priority(&pri, v, nghttp3_strlen_lit(v));
 
     assert_int(0, ==, rv);
     assert_uint32((uint32_t)7, ==, pri.urgency);
     assert_uint8(UINT8_MAX, ==, pri.inc);
+  }
+}
+
+void test_nghttp3_pri_parse_priority2(void) {
+  static const nghttp3_pri defpri = {
+    .urgency = NGHTTP3_DEFAULT_URGENCY,
+  };
+  int rv;
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32(defpri.urgency, ==, pri.urgency);
+    assert_uint8(defpri.inc, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "u=1";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32((uint32_t)1, ==, pri.urgency);
+    assert_uint8(defpri.inc, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "i";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32(defpri.urgency, ==, pri.urgency);
+    assert_uint8(1, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "i=?0";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32(defpri.urgency, ==, pri.urgency);
+    assert_uint8(0, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "u=7,i";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32((uint32_t)7, ==, pri.urgency);
+    assert_uint8(1, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "u=0,i=?0";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32((uint32_t)0, ==, pri.urgency);
+    assert_uint8(0, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "u=3, i";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32((uint32_t)3, ==, pri.urgency);
+    assert_uint8(1, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "u=0, i, i=?0, u=6";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32((uint32_t)6, ==, pri.urgency);
+    assert_uint8(0, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "u=0,";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "u=0, ";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "u=";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "u";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32(defpri.urgency, ==, pri.urgency);
+    assert_uint8(defpri.inc, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "i=?1";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32(defpri.urgency, ==, pri.urgency);
+    assert_uint8(1, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "i=?2";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "i=?";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "i=";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "u=-1";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32(defpri.urgency, ==, pri.urgency);
+    assert_uint8(defpri.inc, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "u=8";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32(defpri.urgency, ==, pri.urgency);
+    assert_uint8(defpri.inc, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] =
+      "i=?0, u=1, a=(x y z), u=2; i=?0;foo=\",,,\", i=?1;i=?0; u=6";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32((uint32_t)2, ==, pri.urgency);
+    assert_uint8(1, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = {'u', '='};
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, sizeof(v));
+
+    assert_int(NGHTTP3_ERR_INVALID_ARGUMENT, ==, rv);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "i=1";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32(defpri.urgency, ==, pri.urgency);
+    assert_uint8(defpri.inc, ==, pri.inc);
+  }
+
+  {
+    nghttp3_pri pri = defpri;
+    static const uint8_t v[] = "ii=1, u=7";
+
+    rv = nghttp3_pri_parse_priority2(&pri, &defpri, v, nghttp3_strlen_lit(v));
+
+    assert_int(0, ==, rv);
+    assert_uint32((uint32_t)7, ==, pri.urgency);
+    assert_uint8(defpri.inc, ==, pri.inc);
   }
 }
 
