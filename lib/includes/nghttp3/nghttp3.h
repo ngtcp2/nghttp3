@@ -3583,6 +3583,8 @@ NGHTTP3_EXTERN int nghttp3_pri_parse_priority_versioned(int pri_version,
  *
  * :macro:`NGHTTP3_ERR_INVALID_ARGUMENT`
  *     Failed to parse the header field value.
+ *
+ * .. version-added:: 1.20.0
  */
 NGHTTP3_EXTERN int nghttp3_pri_parse_priority2_versioned(int pri_version,
                                                          nghttp3_pri *dest,
