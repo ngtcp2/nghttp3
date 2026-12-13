@@ -569,6 +569,40 @@ void test_nghttp3_pri_parse_priority2(void) {
     assert_uint32((uint32_t)7, ==, pri.urgency);
     assert_uint8(defpri.inc, ==, pri.inc);
   }
+
+  {
+    static const nghttp3_pri ini = {
+      .urgency = 5,
+      .inc = 1,
+    };
+    nghttp3_pri pri = ini;
+    static const char *v[] = {
+      "u=1,i=?0",
+      "u=8",
+      "i=1",
+    };
+
+    rv = nghttp3_pri_parse_priority2(&pri, &ini, (const uint8_t *)v[0],
+                                     strlen(v[0]));
+
+    assert_int(0, ==, rv);
+    assert_uint32((uint32_t)1, ==, pri.urgency);
+    assert_uint8(0, ==, pri.inc);
+
+    rv = nghttp3_pri_parse_priority2(&pri, &ini, (const uint8_t *)v[1],
+                                     strlen(v[1]));
+
+    assert_int(0, ==, rv);
+    assert_uint32(5, ==, pri.urgency);
+    assert_uint8(0, ==, pri.inc);
+
+    rv = nghttp3_pri_parse_priority2(&pri, &ini, (const uint8_t *)v[2],
+                                     strlen(v[2]));
+
+    assert_int(0, ==, rv);
+    assert_uint32(5, ==, pri.urgency);
+    assert_uint8(1, ==, pri.inc);
+  }
 }
 
 #define check_header_value(S)                                                  \

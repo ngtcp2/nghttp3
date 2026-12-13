@@ -168,4 +168,10 @@ void nghttp3_http_record_request_method(nghttp3_stream *stream,
 int nghttp3_http_parse_priority(nghttp3_pri *dest, const uint8_t *value,
                                 size_t len);
 
+/*
+ * nghttp3_pri_eq returns nonzero if |a| and |b| share the same
+ * priority values.
+ */
+int nghttp3_pri_eq(const nghttp3_pri *a, const nghttp3_pri *b);
+
 #endif /* !defined(NGHTTP3_HTTP_H) */
