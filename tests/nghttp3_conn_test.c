@@ -6610,7 +6610,7 @@ void test_nghttp3_conn_request_priority(void) {
 
   assert_not_null(stream);
   assert_uint32(NGHTTP3_DEFAULT_URGENCY, ==, stream->node.pri.urgency);
-  assert_uint8(0, ==, stream->node.pri.inc);
+  assert_uint8(1, ==, stream->node.pri.inc);
 
   nghttp3_qpack_encoder_free(&qenc);
   nghttp3_conn_del(conn);

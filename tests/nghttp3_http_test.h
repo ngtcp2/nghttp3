@@ -35,7 +35,8 @@
 
 extern const MunitSuite http_suite;
 
-munit_void_test_decl(test_nghttp3_http_parse_priority)
+munit_void_test_decl(test_nghttp3_pri_parse_priority)
+munit_void_test_decl(test_nghttp3_pri_parse_priority2)
 munit_void_test_decl(test_nghttp3_check_header_value)
 munit_void_test_decl(test_nghttp3_check_header_name)
 

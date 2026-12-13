@@ -138,13 +138,15 @@ static int is_ws(uint8_t c) {
   }
 }
 
-int nghttp3_http_parse_priority(nghttp3_pri *dest, const uint8_t *value,
-                                size_t valuelen) {
+int nghttp3_pri_parse_priority_versioned(int pri_version, nghttp3_pri *dest,
+                                         const uint8_t *value,
+                                         size_t valuelen) {
   nghttp3_pri pri = *dest;
   sfparse_parser sfp;
   sfparse_vec key;
   sfparse_value val;
   int rv;
+  (void)pri_version;
 
   sfparse_parser_init(&sfp, value, valuelen);
 
@@ -189,12 +191,71 @@ int nghttp3_http_parse_priority(nghttp3_pri *dest, const uint8_t *value,
   return 0;
 }
 
-int nghttp3_pri_parse_priority_versioned(int pri_version, nghttp3_pri *dest,
-                                         const uint8_t *value,
-                                         size_t valuelen) {
+int nghttp3_pri_parse_priority2_versioned(int pri_version, nghttp3_pri *dest,
+                                          const nghttp3_pri *ini,
+                                          const uint8_t *value,
+                                          size_t valuelen) {
+  nghttp3_pri pri = *dest;
+  sfparse_parser sfp;
+  sfparse_vec key;
+  sfparse_value val;
+  int rv;
   (void)pri_version;
 
-  return nghttp3_http_parse_priority(dest, value, valuelen);
+  assert(dest != ini);
+
+  sfparse_parser_init(&sfp, value, valuelen);
+
+  for (;;) {
+    rv = sfparse_parser_dict(&sfp, &key, &val);
+    if (rv != 0) {
+      if (rv == SFPARSE_ERR_EOF) {
+        break;
+      }
+
+      return NGHTTP3_ERR_INVALID_ARGUMENT;
+    }
+
+    if (key.len != 1) {
+      continue;
+    }
+
+    switch (key.base[0]) {
+    case 'i':
+      if (val.type != SFPARSE_TYPE_BOOLEAN) {
+        pri.inc = ini->inc;
+        continue;
+      }
+
+      pri.inc = (uint8_t)val.boolean;
+
+      break;
+    case 'u':
+      if (val.type != SFPARSE_TYPE_INTEGER ||
+          val.integer < NGHTTP3_URGENCY_HIGH ||
+          NGHTTP3_URGENCY_LOW < val.integer) {
+        pri.urgency = ini->urgency;
+        continue;
+      }
+
+      pri.urgency = (uint32_t)val.integer;
+
+      break;
+    }
+  }
+
+  *dest = pri;
+
+  return 0;
+}
+
+static const nghttp3_pri default_pri = {
+  .urgency = NGHTTP3_DEFAULT_URGENCY,
+};
+
+int nghttp3_http_parse_priority(nghttp3_pri *dest, const uint8_t *value,
+                                size_t valuelen) {
+  return nghttp3_pri_parse_priority2(dest, &default_pri, value, valuelen);
 }
 
 static const int8_t VALID_AUTHORITY_CHARS[256] = {
@@ -923,6 +984,8 @@ int nghttp3_check_header_value(const uint8_t *value, size_t len) {
   return 1;
 }
 
-int nghttp3_pri_eq(const nghttp3_pri *a, const nghttp3_pri *b) {
+int nghttp3_pri_eq_versioned(int pri_version, const nghttp3_pri *a,
+                             const nghttp3_pri *b) {
+  (void)pri_version;
   return a->urgency == b->urgency && a->inc == b->inc;
 }
