@@ -3591,16 +3591,6 @@ NGHTTP3_EXTERN int nghttp3_pri_parse_priority2_versioned(int pri_version,
                                                          size_t len);
 
 /**
- * @function
- *
- * `nghttp3_pri_eq` returns nonzero if |a| and |b| share the same
- * priority values.
- */
-NGHTTP3_EXTERN int nghttp3_pri_eq_versioned(int pri_version,
-                                            const nghttp3_pri *a,
-                                            const nghttp3_pri *b);
-
-/**
  * @macrosection
  *
  * nghttp3_info flags
@@ -3806,13 +3796,6 @@ NGHTTP3_EXTERN size_t nghttp3_put_uvarintlen(uint64_t n);
 #define nghttp3_pri_parse_priority2(DEST, INI, VALUE, LEN)                     \
   nghttp3_pri_parse_priority2_versioned(NGHTTP3_PRI_VERSION, (DEST), (INI),    \
                                         (VALUE), (LEN))
-
-/*
- * `nghttp3_pri_eq` is a wrapper around `nghttp3_pri_eq_versioned` to
- * set the correct struct version.
- */
-#define nghttp3_pri_eq(A, B)                                                   \
-  nghttp3_pri_eq_versioned(NGHTTP3_PRI_VERSION, (A), (B))
 
 #ifdef __cplusplus
 }

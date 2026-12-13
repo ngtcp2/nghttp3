@@ -984,8 +984,6 @@ int nghttp3_check_header_value(const uint8_t *value, size_t len) {
   return 1;
 }
 
-int nghttp3_pri_eq_versioned(int pri_version, const nghttp3_pri *a,
-                             const nghttp3_pri *b) {
-  (void)pri_version;
+int nghttp3_pri_eq(const nghttp3_pri *a, const nghttp3_pri *b) {
   return a->urgency == b->urgency && a->inc == b->inc;
 }
