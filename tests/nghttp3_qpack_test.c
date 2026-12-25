@@ -1481,7 +1481,9 @@ void test_nghttp3_qpack_huffman(void) {
   uint8_t raw[100], ebuf[4096], dbuf[4096];
   uint8_t *end;
   nghttp3_qpack_huffman_decode_context ctx;
-  nghttp3_ssize nwrite;
+  nghttp3_ssize nwrite, nwrite2;
+  size_t split;
+  size_t ebuflen;
 
   srand(1000000007);
 
@@ -1490,14 +1492,30 @@ void test_nghttp3_qpack_huffman(void) {
       raw[j] = (uint8_t)((double)rand() / RAND_MAX * 255);
     }
     end = nghttp3_qpack_huffman_encode(ebuf, raw, sizeof(raw));
+    ebuflen = (size_t)(end - ebuf);
 
     nghttp3_qpack_huffman_decode_context_init(&ctx);
-    nwrite =
-      nghttp3_qpack_huffman_decode(&ctx, dbuf, ebuf, (size_t)(end - ebuf), 1);
-    if (nwrite <= 0) {
-      assert_ptrdiff(0, <, nwrite);
-      continue;
-    }
+    nwrite = nghttp3_qpack_huffman_decode(&ctx, dbuf, ebuf, ebuflen, 1);
+
+    assert_ptrdiff(0, <, nwrite);
+    assert_size(sizeof(raw), ==, (size_t)nwrite);
+    assert_memory_equal(sizeof(raw), raw, dbuf);
+
+    split = (size_t)((double)rand() / RAND_MAX * (double)(ebuflen - 2)) + 1;
+
+    nghttp3_qpack_huffman_decode_context_init(&ctx);
+
+    nwrite = nghttp3_qpack_huffman_decode(&ctx, dbuf, ebuf, split, 0);
+
+    assert_ptrdiff(0, <=, nwrite);
+
+    nwrite2 = nghttp3_qpack_huffman_decode(&ctx, dbuf + nwrite, ebuf + split,
+                                           ebuflen - split, 1);
+
+    assert_ptrdiff(0, <=, nwrite2);
+
+    nwrite += nwrite2;
+
     assert_size(sizeof(raw), ==, (size_t)nwrite);
     assert_memory_equal(sizeof(raw), raw, dbuf);
   }
@@ -1506,9 +1524,12 @@ void test_nghttp3_qpack_huffman(void) {
 void test_nghttp3_qpack_huffman_decode_failure_state(void) {
   nghttp3_qpack_huffman_decode_context ctx;
   static const uint8_t data[] = {0xFF, 0xFF, 0xFF, 0xFF};
+  static const uint8_t long_data[] = {0xFF, 0xFF, 0xFF, 0xFF,
+                                      0xFF, 0xFF, 0xFF, 0xFF};
   uint8_t buf[4096];
   nghttp3_ssize nwrite;
 
+  /* Short FSM only */
   nghttp3_qpack_huffman_decode_context_init(&ctx);
   nwrite = nghttp3_qpack_huffman_decode(&ctx, buf, data, sizeof(data) - 1, 0);
 
@@ -1518,6 +1539,14 @@ void test_nghttp3_qpack_huffman_decode_failure_state(void) {
   nwrite = nghttp3_qpack_huffman_decode(&ctx, buf, data, 1, 0);
 
   assert_ptrdiff(0, ==, nwrite);
+  assert_true(nghttp3_qpack_huffman_decode_failure_state(&ctx));
+
+  /* Exercise Long twlv decoder */
+  nghttp3_qpack_huffman_decode_context_init(&ctx);
+  nwrite =
+    nghttp3_qpack_huffman_decode(&ctx, buf, long_data, sizeof(long_data), 0);
+
+  assert_ptrdiff(NGHTTP3_ERR_QPACK_FATAL, ==, nwrite);
   assert_true(nghttp3_qpack_huffman_decode_failure_state(&ctx));
 }
 
