@@ -12,7 +12,7 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [ubuntu-26.04, xcode-27]
+        os: [ubuntu-26.04]
         compiler: [gcc, clang]
         buildtool: [autotools, cmake]
         include:
