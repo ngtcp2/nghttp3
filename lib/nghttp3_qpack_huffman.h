@@ -114,4 +114,41 @@ static inline size_t nghttp3_qpack_huffman_estimate_decode_length(size_t len) {
   return len * 8 / 5;
 }
 
+typedef struct {
+  /* syms contains the n symbols that are emitted. */
+  uint8_t syms[2];
+  /* n is the number of symbols in syms. */
+  uint8_t n;
+  /* nbits is the number of bits actually consumed. */
+  uint8_t nbits;
+} nghttp3_qpack_huffman_twlv_node;
+
+extern const nghttp3_qpack_huffman_twlv_node qpack_huffman_twlv_table[];
+
+typedef struct {
+  /* base is the minimum code that starts this range. */
+  uint32_t base;
+  /* limit is the maximum code that ends this range. */
+  uint32_t limit;
+  /* nbits is the number of bits in code. */
+  uint8_t nbits;
+  /* idx is the base index of long code symbol table. */
+  uint8_t idx;
+} nghttp3_qpack_huffman_twlv_long_code;
+
+extern const nghttp3_qpack_huffman_twlv_long_code
+  qpack_huffman_twlv_long_code_table[];
+
+extern const uint8_t qpack_huffman_twlv_long_code_syms[];
+
+typedef struct {
+  /* code is the code carried over from the earlier FSM decoding
+     context. */
+  uint32_t code;
+  /* nbits is the number of bits in code. */
+  uint8_t nbits;
+} nghttp3_qpack_huffman_twlv_seed;
+
+extern const nghttp3_qpack_huffman_twlv_seed qpack_huffman_twlv_seed_table[];
+
 #endif /* !defined(NGHTTP3_QPACK_HUFFMAN_H) */

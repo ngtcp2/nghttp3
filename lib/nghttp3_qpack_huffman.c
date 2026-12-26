@@ -84,12 +84,11 @@ void nghttp3_qpack_huffman_decode_context_init(
   };
 }
 
-nghttp3_ssize
-nghttp3_qpack_huffman_decode(nghttp3_qpack_huffman_decode_context *ctx,
-                             uint8_t *dest, const uint8_t *src, size_t srclen,
-                             int fin) {
+static nghttp3_ssize
+qpack_huffman_decode_fsm(nghttp3_qpack_huffman_decode_context *ctx,
+                         uint8_t *dest, const uint8_t *src, const uint8_t *end,
+                         int fin) {
   uint8_t *p = dest;
-  const uint8_t *end = src + srclen;
   nghttp3_qpack_huffman_decode_node t = {
     .fstate = ctx->fstate,
     .flags = ctx->flags,
@@ -126,4 +125,135 @@ nghttp3_qpack_huffman_decode(nghttp3_qpack_huffman_decode_context *ctx,
 int nghttp3_qpack_huffman_decode_failure_state(
   const nghttp3_qpack_huffman_decode_context *ctx) {
   return ctx->fstate == 0x100U;
+}
+
+static uint64_t load_uint64be(const uint8_t *src) {
+  uint64_t dest;
+
+  memcpy(&dest, src, sizeof(dest));
+
+  return nghttp3_ntohl64(dest);
+}
+
+static size_t qpack_huffman_twlv_decode_long(uint32_t bits, uint8_t *psym) {
+  size_t i;
+  const nghttp3_qpack_huffman_twlv_long_code *l;
+
+  for (i = 0; i < 14; ++i) {
+    l = &qpack_huffman_twlv_long_code_table[i];
+
+    if (bits <= l->limit) {
+      *psym = qpack_huffman_twlv_long_code_syms[l->idx + ((bits - l->base) >>
+                                                          (32 - l->nbits))];
+      return l->nbits;
+    }
+  }
+
+  /* EOS */
+  return 0;
+}
+
+nghttp3_ssize
+nghttp3_qpack_huffman_decode(nghttp3_qpack_huffman_decode_context *ctx,
+                             uint8_t *dest, const uint8_t *src, size_t srclen,
+                             int fin) {
+  uint64_t bits;
+  size_t nbits;
+  size_t i;
+  const uint8_t *end = src + srclen;
+  const nghttp3_qpack_huffman_twlv_node *ent;
+  const nghttp3_qpack_huffman_twlv_seed *seed;
+  uint8_t *p = dest;
+  uint8_t sym;
+  size_t nbread;
+  nghttp3_qpack_huffman_decode_node t;
+  /* FSM state after r bits, indexed by (1 << r) | bits.  The first
+     index is just the filler and not used. */
+  static const uint8_t start[] = {
+    0, 0, 1, 22, 2, 9, 23, 40, 3, 6, 10, 15, 24, 31, 41, 56,
+  };
+  uint8_t c, r;
+  size_t idx;
+  nghttp3_ssize nwrite;
+
+  if (srclen < 8 || ctx->fstate == 0x100U) {
+    return qpack_huffman_decode_fsm(ctx, dest, src, end, fin);
+  }
+
+  seed = &qpack_huffman_twlv_seed_table[ctx->fstate];
+  bits = (uint64_t)seed->code << 32;
+  nbits = seed->nbits;
+
+  for (; end - src >= 8;) {
+    bits |= load_uint64be(src) >> nbits;
+    src += (63 - nbits) >> 3;
+    nbits |= 56;
+
+    for (i = 0; i < 4; ++i) {
+      ent = &qpack_huffman_twlv_table[bits >> 52];
+      if (ent->n == 0) {
+        goto long_code;
+      }
+
+      memcpy(p, ent->syms, 2);
+      p += ent->n;
+      bits <<= ent->nbits;
+      nbits -= ent->nbits;
+    }
+
+    continue;
+
+  long_code:
+    if (nbits < 30) {
+      continue;
+    }
+
+    nbread = qpack_huffman_twlv_decode_long((uint32_t)(bits >> 32), &sym);
+    if (nbread == 0) {
+      ctx->fstate = 0x100U;
+      return NGHTTP3_ERR_QPACK_FATAL;
+    }
+
+    *p++ = sym;
+    bits <<= nbread;
+    nbits -= nbread;
+  }
+
+  src -= nbits >> 3;
+  nbits &= 7;
+
+  *ctx = (nghttp3_qpack_huffman_decode_context){
+    .flags = NGHTTP3_QPACK_HUFFMAN_FLAG_ACCEPTED,
+  };
+
+  if (nbits) {
+    c = (uint8_t)(src[-1] & ((1U << nbits) - 1));
+    r = nbits & 3;
+    idx = (1U << r) | (size_t)(c >> (nbits - r));
+
+    ctx->fstate = start[idx];
+    /* accepted if all r bits are 1, or r == 0 */
+    ctx->flags =
+      (idx & (idx + 1)) == 0 ? NGHTTP3_QPACK_HUFFMAN_FLAG_ACCEPTED : 0;
+
+    /* If we have unread 4 bits or more, do FSM decode */
+    if (nbits & 4) {
+      t = qpack_huffman_decode_table[ctx->fstate][c & 0xFU];
+      if (t.flags & NGHTTP3_QPACK_HUFFMAN_FLAG_SYM) {
+        *p++ = t.sym;
+      }
+
+      ctx->fstate = t.fstate;
+      ctx->flags = t.flags;
+    }
+  } else if (src == end) {
+    return p - dest;
+  }
+
+  nwrite = qpack_huffman_decode_fsm(ctx, p, src, end, fin);
+  if (nwrite < 0) {
+    return nwrite;
+  }
+
+  return p - dest + nwrite;
 }
