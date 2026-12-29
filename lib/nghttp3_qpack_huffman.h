@@ -68,9 +68,11 @@ typedef struct nghttp3_qpack_huffman_decode_node {
 } nghttp3_qpack_huffman_decode_node;
 
 typedef struct nghttp3_qpack_huffman_decode_context {
-  /* fstate is the current huffman decoding state. */
-  uint16_t fstate;
-  uint8_t flags;
+  /* bits contains the input bits that are not decoded yet, aligned to
+     MSB.  The bits after the first nbits bits are all 0. */
+  uint64_t bits;
+  /* nbits is the number of bits in bits.  It is at most 63. */
+  size_t nbits;
 } nghttp3_qpack_huffman_decode_context;
 
 extern const nghttp3_qpack_huffman_decode_node qpack_huffman_decode_table[][16];
@@ -98,13 +100,6 @@ nghttp3_ssize
 nghttp3_qpack_huffman_decode(nghttp3_qpack_huffman_decode_context *ctx,
                              uint8_t *dest, const uint8_t *src, size_t srclen,
                              int fin);
-
-/*
- * nghttp3_qpack_huffman_decode_failure_state returns nonzero if |ctx|
- * indicates that huffman decoding context is in failure state.
- */
-int nghttp3_qpack_huffman_decode_failure_state(
-  const nghttp3_qpack_huffman_decode_context *ctx);
 
 /*
  * nghttp3_qpack_huffman_estimate_decode_length returns the estimated
@@ -140,15 +135,5 @@ extern const nghttp3_qpack_huffman_twlv_long_code
   qpack_huffman_twlv_long_code_table[];
 
 extern const uint8_t qpack_huffman_twlv_long_code_syms[];
-
-typedef struct {
-  /* code is the code carried over from the earlier FSM decoding
-     context. */
-  uint32_t code;
-  /* nbits is the number of bits in code. */
-  uint8_t nbits;
-} nghttp3_qpack_huffman_twlv_seed;
-
-extern const nghttp3_qpack_huffman_twlv_seed qpack_huffman_twlv_seed_table[];
 
 #endif /* !defined(NGHTTP3_QPACK_HUFFMAN_H) */

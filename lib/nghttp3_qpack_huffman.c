@@ -30,6 +30,7 @@
 #include <stdio.h>
 
 #include "nghttp3_conv.h"
+#include "nghttp3_macro.h"
 
 size_t nghttp3_qpack_huffman_encode_count(const uint8_t *src, size_t len) {
   size_t i;
@@ -79,19 +80,14 @@ uint8_t *nghttp3_qpack_huffman_encode(uint8_t *dest, const uint8_t *src,
 
 void nghttp3_qpack_huffman_decode_context_init(
   nghttp3_qpack_huffman_decode_context *ctx) {
-  *ctx = (nghttp3_qpack_huffman_decode_context){
-    .flags = NGHTTP3_QPACK_HUFFMAN_FLAG_ACCEPTED,
-  };
+  *ctx = (nghttp3_qpack_huffman_decode_context){0};
 }
 
-static nghttp3_ssize
-qpack_huffman_decode_fsm(nghttp3_qpack_huffman_decode_context *ctx,
-                         uint8_t *dest, const uint8_t *src, const uint8_t *end,
-                         int fin) {
+static nghttp3_ssize qpack_huffman_decode_fsm(uint8_t *dest, const uint8_t *src,
+                                              const uint8_t *end) {
   uint8_t *p = dest;
   nghttp3_qpack_huffman_decode_node t = {
-    .fstate = ctx->fstate,
-    .flags = ctx->flags,
+    .flags = NGHTTP3_QPACK_HUFFMAN_FLAG_ACCEPTED,
   };
   uint8_t c;
 
@@ -112,19 +108,11 @@ qpack_huffman_decode_fsm(nghttp3_qpack_huffman_decode_context *ctx,
     }
   }
 
-  ctx->fstate = t.fstate;
-  ctx->flags = t.flags;
-
-  if (fin && !(ctx->flags & NGHTTP3_QPACK_HUFFMAN_FLAG_ACCEPTED)) {
+  if (!(t.flags & NGHTTP3_QPACK_HUFFMAN_FLAG_ACCEPTED)) {
     return NGHTTP3_ERR_QPACK_FATAL;
   }
 
   return p - dest;
-}
-
-int nghttp3_qpack_huffman_decode_failure_state(
-  const nghttp3_qpack_huffman_decode_context *ctx) {
-  return ctx->fstate == 0x100U;
 }
 
 static uint64_t load_uint64be(const uint8_t *src) {
@@ -162,7 +150,6 @@ nghttp3_qpack_huffman_decode(nghttp3_qpack_huffman_decode_context *ctx,
   size_t i;
   const uint8_t *end = src + srclen;
   const nghttp3_qpack_huffman_twlv_node *ent;
-  const nghttp3_qpack_huffman_twlv_seed *seed;
   uint8_t *p = dest;
   uint8_t sym;
   size_t nbread;
@@ -172,22 +159,48 @@ nghttp3_qpack_huffman_decode(nghttp3_qpack_huffman_decode_context *ctx,
   static const uint8_t start[] = {
     0, 0, 1, 22, 2, 9, 23, 40, 3, 6, 10, 15, 24, 31, 41, 56,
   };
-  uint8_t c, r;
-  size_t idx;
-  nghttp3_ssize nwrite;
+  uint64_t x;
+  size_t idx, left, n;
+  uint8_t r;
 
-  if (srclen < 8 || ctx->fstate == 0x100U) {
-    return qpack_huffman_decode_fsm(ctx, dest, src, end, fin);
+  if (fin && srclen < 8 && ctx->nbits == 0) {
+    return qpack_huffman_decode_fsm(dest, src, end);
   }
 
-  seed = &qpack_huffman_twlv_seed_table[ctx->fstate];
-  bits = (uint64_t)seed->code << 32;
-  nbits = seed->nbits;
+  bits = ctx->bits;
+  nbits = ctx->nbits;
 
-  for (; end - src >= 8;) {
-    bits |= load_uint64be(src) >> nbits;
-    src += (63 - nbits) >> 3;
-    nbits |= 56;
+  for (; src != end;) {
+    left = (size_t)(end - src);
+
+    if (left >= 8) {
+      bits |= load_uint64be(src) >> nbits;
+      src += (63 - nbits) >> 3;
+      nbits |= 56;
+    } else {
+      if (srclen >= 8) {
+        /* Load the last 8 bytes, and discard the bytes before src. */
+        x = load_uint64be(end - 8) << (64 - 8 * left);
+      } else {
+        x = 0;
+
+        for (i = 0; i < left; ++i) {
+          x |= (uint64_t)src[i] << (56 - 8 * i);
+        }
+      }
+
+      bits |= x >> nbits;
+      n = nghttp3_min((63 - nbits) >> 3, left);
+      src += n;
+      nbits += 8 * n;
+
+      /* There was room for another byte, which means that src == end.
+         Otherwise, we have at least 56 bits, which are enough for the
+         4 lookups below. */
+      if (nbits < 56) {
+        break;
+      }
+    }
 
     for (i = 0; i < 4; ++i) {
       ent = &qpack_huffman_twlv_table[bits >> 52];
@@ -210,7 +223,6 @@ nghttp3_qpack_huffman_decode(nghttp3_qpack_huffman_decode_context *ctx,
 
     nbread = qpack_huffman_twlv_decode_long((uint32_t)(bits >> 32), &sym);
     if (nbread == 0) {
-      ctx->fstate = 0x100U;
       return NGHTTP3_ERR_QPACK_FATAL;
     }
 
@@ -219,41 +231,55 @@ nghttp3_qpack_huffman_decode(nghttp3_qpack_huffman_decode_context *ctx,
     nbits -= nbread;
   }
 
-  src -= nbits >> 3;
-  nbits &= 7;
+  if (!fin) {
+    *ctx = (nghttp3_qpack_huffman_decode_context){
+      .bits = bits,
+      .nbits = nbits,
+    };
 
-  *ctx = (nghttp3_qpack_huffman_decode_context){
-    .flags = NGHTTP3_QPACK_HUFFMAN_FLAG_ACCEPTED,
-  };
-
-  if (nbits) {
-    c = (uint8_t)(src[-1] & ((1U << nbits) - 1));
-    r = nbits & 3;
-    idx = (1U << r) | (size_t)(c >> (nbits - r));
-
-    ctx->fstate = start[idx];
-    /* accepted if all r bits are 1, or r == 0 */
-    ctx->flags =
-      (idx & (idx + 1)) == 0 ? NGHTTP3_QPACK_HUFFMAN_FLAG_ACCEPTED : 0;
-
-    /* If we have unread 4 bits or more, do FSM decode */
-    if (nbits & 4) {
-      t = qpack_huffman_decode_table[ctx->fstate][c & 0xFU];
-      if (t.flags & NGHTTP3_QPACK_HUFFMAN_FLAG_SYM) {
-        *p++ = t.sym;
-      }
-
-      ctx->fstate = t.fstate;
-      ctx->flags = t.flags;
-    }
-  } else if (src == end) {
     return p - dest;
   }
 
-  nwrite = qpack_huffman_decode_fsm(ctx, p, src, end, fin);
-  if (nwrite < 0) {
-    return nwrite;
+  /* A lookup consumes at most 12 bits.  Requiring 20 bits leaves at
+     least 8 bits, which produce at least 1 more byte in the estimated
+     decoded length.  Therefore, writing 2 bytes is always safe even
+     if only 1 symbol is decoded.  A long code is left to FSM. */
+  for (; nbits >= 20;) {
+    ent = &qpack_huffman_twlv_table[bits >> 52];
+    if (ent->n == 0) {
+      break;
+    }
+
+    memcpy(p, ent->syms, 2);
+    p += ent->n;
+    bits <<= ent->nbits;
+    nbits -= ent->nbits;
   }
 
-  return p - dest + nwrite;
+  /* Decode the remaining bits with FSM, which also verifies the end
+     of the string.  FSM processes 4 bits at a time, so consume the
+     first nbits % 4 bits with the start table.  They never produce a
+     symbol because the shortest code is 5 bits. */
+  r = nbits & 3;
+  idx = (1U << r) | (size_t)((bits >> 1) >> (63 - r));
+  bits <<= r;
+
+  t = (nghttp3_qpack_huffman_decode_node){
+    .fstate = start[idx],
+    /* accepted if all r bits are 1, or r == 0 */
+    .flags = (idx & (idx + 1)) == 0 ? NGHTTP3_QPACK_HUFFMAN_FLAG_ACCEPTED : 0,
+  };
+
+  for (nbits >>= 2; nbits; --nbits, bits <<= 4) {
+    t = qpack_huffman_decode_table[t.fstate][bits >> 60];
+    if (t.flags & NGHTTP3_QPACK_HUFFMAN_FLAG_SYM) {
+      *p++ = t.sym;
+    }
+  }
+
+  if (!(t.flags & NGHTTP3_QPACK_HUFFMAN_FLAG_ACCEPTED)) {
+    return NGHTTP3_ERR_QPACK_FATAL;
+  }
+
+  return p - dest;
 }

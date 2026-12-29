@@ -45,7 +45,7 @@ static const MunitTest tests[] = {
   munit_void_test(test_nghttp3_qpack_decoder_feedback),
   munit_void_test(test_nghttp3_qpack_decoder_stream_overflow),
   munit_void_test(test_nghttp3_qpack_huffman),
-  munit_void_test(test_nghttp3_qpack_huffman_decode_failure_state),
+  munit_void_test(test_nghttp3_qpack_huffman_decode_failure),
   munit_void_test(test_nghttp3_qpack_decoder_reconstruct_ricnt),
   munit_void_test(test_nghttp3_qpack_decoder_read_encoder),
   munit_void_test(test_nghttp3_qpack_decoder_read_request),
@@ -1521,7 +1521,7 @@ void test_nghttp3_qpack_huffman(void) {
   }
 }
 
-void test_nghttp3_qpack_huffman_decode_failure_state(void) {
+void test_nghttp3_qpack_huffman_decode_failure(void) {
   nghttp3_qpack_huffman_decode_context ctx;
   static const uint8_t data[] = {0xFF, 0xFF, 0xFF, 0xFF};
   static const uint8_t long_data[] = {0xFF, 0xFF, 0xFF, 0xFF,
@@ -1531,15 +1531,21 @@ void test_nghttp3_qpack_huffman_decode_failure_state(void) {
 
   /* Short FSM only */
   nghttp3_qpack_huffman_decode_context_init(&ctx);
-  nwrite = nghttp3_qpack_huffman_decode(&ctx, buf, data, sizeof(data) - 1, 0);
+  nwrite = nghttp3_qpack_huffman_decode(&ctx, buf, data, sizeof(data),
+                                        /* fin = */ 1);
+
+  assert_ptrdiff(NGHTTP3_ERR_QPACK_FATAL, ==, nwrite);
+
+  /* Bits are carried over, and FSM fails in tail */
+  nghttp3_qpack_huffman_decode_context_init(&ctx);
+  nwrite = nghttp3_qpack_huffman_decode(&ctx, buf, data, sizeof(data) - 1,
+                                        /* fin = */ 0);
 
   assert_ptrdiff(0, ==, nwrite);
-  assert_false(nghttp3_qpack_huffman_decode_failure_state(&ctx));
 
-  nwrite = nghttp3_qpack_huffman_decode(&ctx, buf, data, 1, 0);
+  nwrite = nghttp3_qpack_huffman_decode(&ctx, buf, data, 1, /* fin = */ 1);
 
-  assert_ptrdiff(0, ==, nwrite);
-  assert_true(nghttp3_qpack_huffman_decode_failure_state(&ctx));
+  assert_ptrdiff(NGHTTP3_ERR_QPACK_FATAL, ==, nwrite);
 
   /* Exercise Long twlv decoder */
   nghttp3_qpack_huffman_decode_context_init(&ctx);
@@ -1547,7 +1553,6 @@ void test_nghttp3_qpack_huffman_decode_failure_state(void) {
     nghttp3_qpack_huffman_decode(&ctx, buf, long_data, sizeof(long_data), 0);
 
   assert_ptrdiff(NGHTTP3_ERR_QPACK_FATAL, ==, nwrite);
-  assert_true(nghttp3_qpack_huffman_decode_failure_state(&ctx));
 }
 
 void test_nghttp3_qpack_decoder_reconstruct_ricnt(void) {
